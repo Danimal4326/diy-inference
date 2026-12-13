@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """The server and the dependency-free client."""
 import json
+import os
 import tempfile
 import threading
 import unittest
@@ -8,7 +9,7 @@ from unittest import mock
 
 import numpy as np
 
-from diy_inference import client, server
+from diy_inference import client, server, stats, webui
 
 
 class FakeDetector:
@@ -39,6 +40,12 @@ class ServerTest(unittest.TestCase):
         self.httpd.device = "CPU"
         self.httpd.token = "secret"
         self.httpd.converter = None
+        self.httpd.bind_host = "127.0.0.1"
+        self.httpd.bind_port = self.httpd.server_address[1]
+        self.httpd.state_dir = tempfile.mkdtemp()
+        self.addCleanup(lambda: __import__("shutil").rmtree(self.httpd.state_dir, True))
+        self.httpd.csrf = webui.csrf_token()
+        self.httpd.stats = stats.Stats()
         threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
         self.addCleanup(self.httpd.shutdown)
         self.addCleanup(self.httpd.server_close)
@@ -129,6 +136,43 @@ class ServerTest(unittest.TestCase):
                               token_value="secret")
         self.assertEqual(found, [{"label": "person", "score": 0.9,
                                   "box": [1.0, 2.0, 4.0, 6.0]}])
+        self.assertEqual(self.httpd.stats.snapshot()["requests"], 1)
+
+    def test_console_and_status(self):
+        with __import__("urllib.request", fromlist=["urlopen"]).urlopen(
+                self.url + "/", timeout=2) as resp:
+            page = resp.read().decode()
+        self.assertIn("diy-inference", page)
+        self.assertIn(self.httpd.csrf, page)
+        with __import__("urllib.request", fromlist=["urlopen"]).urlopen(
+                self.url + "/api/status", timeout=2) as resp:
+            body = json.loads(resp.read())
+        self.assertEqual(body["service"], "diy-inference")
+        self.assertEqual(body["inference"]["requests"], 0)
+
+    def test_control_rejects_a_missing_csrf_token(self):
+        from urllib import error, request
+        req = request.Request(self.url + "/api/control", method="POST",
+                              data=b'{"action":"restart"}',
+                              headers={"Content-Type": "application/json"})
+        with self.assertRaises(error.HTTPError) as caught:
+            request.urlopen(req, timeout=2)
+        self.assertEqual(caught.exception.code, 403)
+
+    def test_control_requires_the_api_token_when_set(self):
+        from urllib import error, request
+        req = request.Request(self.url + "/api/control", method="POST",
+                              data=b'{"action":"unknown"}',
+                              headers={"Content-Type": "application/json",
+                                       "X-CSRF-Token": self.httpd.csrf})
+        with self.assertRaises(error.HTTPError) as caught:
+            request.urlopen(req, timeout=2)
+        self.assertEqual(caught.exception.code, 401)
+
+    def test_reboot_control_needs_confirmation(self):
+        code, body = webui.control(self.httpd, {"action": "reboot"})
+        self.assertEqual(code, 400)
+        self.assertIn("confirm", body["error"])
 
     def test_token_is_required(self):
         with self.assertRaises(client.InferenceError):

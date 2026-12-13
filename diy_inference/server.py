@@ -8,13 +8,14 @@ import os
 import signal
 import subprocess
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import cv2
 import numpy as np
 
 from .detector import Detector
-from . import __version__, config
+from . import __version__, config, orchestrator, stats as stats_mod, webui
 
 log = logging.getLogger("diy_inference")
 MAX_FRAME = 64 << 20
@@ -50,21 +51,78 @@ class _Handler(BaseHTTPRequestHandler):
             return False
 
     def do_GET(self):
-        if self.path.split("?", 1)[0] not in ("/health", "/"):
+        path = self.path.split("?", 1)[0]
+        if path == "/health":
+            self._json(200, {"ok": True, "service": SERVICE,
+                             "api": API_VERSION, "version": __version__,
+                             "model": self.server.model, "device": self.server.device,
+                             "converter": self.server.converter is not None})
+            return
+        if path == "/":
+            if not webui._host_ok(self, self.server):
+                self._json(421, {"error": "unexpected Host header"})
+                return
+            body = webui.index(self.server.csrf, self.server.model)
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        if path in ("/webui.css", "/webui.js"):
+            if not webui._host_ok(self, self.server):
+                self._json(421, {"error": "unexpected Host header"})
+                return
+            body = webui._asset(path.lstrip("/"))
+            ctype = "text/css; charset=utf-8" if path.endswith(".css") else "text/javascript; charset=utf-8"
+            self.send_response(200)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        if path == "/api/status":
+            if not webui._host_ok(self, self.server):
+                self._json(421, {"error": "unexpected Host header"})
+                return
+            self._json(200, webui.status(self.server))
+            return
+        if path == "/api/activity":
+            if not webui._host_ok(self, self.server):
+                self._json(421, {"error": "unexpected Host header"})
+                return
+            self._json(200, webui.activity(self.server))
+            return
+        if path not in ("/health", "/"):
             self._json(404, {"error": "not found"})
             return
-        self._json(200, {"ok": True, "service": SERVICE,
-                         "api": API_VERSION, "version": __version__,
-                         "model": self.server.model, "device": self.server.device,
-                         "converter": self.server.converter is not None})
+        self._json(404, {"error": "not found"})
 
     def do_POST(self):
-        if self.path.split("?", 1)[0] != "/infer":
+        path = self.path.split("?", 1)[0]
+        if path == "/api/control":
+            error, code = webui.authorize(self, self.server)
+            if error:
+                self._json(code, {"error": error})
+                return
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                if not 0 < length <= 8192:
+                    raise ValueError("invalid body length")
+                body = json.loads(self.rfile.read(length))
+            except (ValueError, json.JSONDecodeError) as e:
+                self._json(400, {"error": str(e)})
+                return
+            code, answer = webui.control(self.server, body)
+            self._json(code, answer)
+            return
+        if path != "/infer":
             self._json(404, {"error": "not found"})
             return
         if not self._authorized():
             self._json(401, {"error": "unauthorized"})
             return
+        started = time.monotonic()
         try:
             width = int(self.headers["X-Frame-Width"])
             height = int(self.headers["X-Frame-Height"])
@@ -83,10 +141,13 @@ class _Handler(BaseHTTPRequestHandler):
             detections = [{"label": label, "score": float(score),
                            "box": [float(x), float(y), float(x + w), float(y + h)]}
                           for label, score, (x, y, w, h) in found]
-            self._json(200, {"detections": detections})
         except Exception as e:  # noqa: BLE001 - one bad request must not stop the service
+            self.server.stats.record((), (time.monotonic() - started) * 1000, str(e))
             log.warning("inference request failed: %s", e)
             self._json(400, {"error": str(e)})
+            return
+        self.server.stats.record(detections, (time.monotonic() - started) * 1000)
+        self._json(200, {"detections": detections})
 
 
 class _Server(ThreadingHTTPServer):
@@ -114,6 +175,9 @@ def _start_converter(stop):
     env = os.environ.copy()
     env.pop("DIY_INFERENCE_TOKEN", None)
     env.pop("DIY_INFERENCE_TOKEN_FILE", None)
+    for key in ("DIYINFERENCE_ORCHESTRATOR_KEY", "DIYINFERENCE_ORCHESTRATOR_CONTROL_KEY",
+                "DIY_ORCHESTRATOR_KEY", "DIY_ORCHESTRATOR_CONTROL_KEY"):
+        env.pop(key, None)
     env.setdefault("DIY_INFERENCE_CONVERT_JOBS", "/convert-jobs")
     env.setdefault("DIY_INFERENCE_MODEL_LIBRARY", "/models-lib")
     proc = subprocess.Popen([python, "-u", run_job], env=env)
@@ -162,8 +226,14 @@ def main():
     server.model = args.model
     server.device = server.detector.session.get_providers()[0]
     server.token = token
+    server.bind_host = args.bind
+    server.bind_port = args.port
+    server.state_dir = config.state_dir_path()
+    server.csrf = webui.csrf_token()
+    server.stats = stats_mod.Stats()
     stop = threading.Event()
     server.converter = _start_converter(stop)
+    orchestrator.Agent(server).start()
 
     def _stop(*_):
         stop.set()

@@ -97,7 +97,7 @@ if [ -z "$DEVICE" ] && [ -f "$CONF/env" ]; then
 fi
 EXTRA=""
 if [ -f "$CONF/env" ]; then
-    EXTRA=$(grep -E '^DIY_INFERENCE_(ACCEL|THREADS)=' "$CONF/env" || true)
+    EXTRA=$(grep -E '^(DIY_INFERENCE_(ACCEL|THREADS|UI_HOSTS)=|DIYINFERENCE_ORCHESTRATOR_|DIY_ORCHESTRATOR_)' "$CONF/env" || true)
 fi
 
 cp -a "$REPO/diy_inference" "$DIR/"
@@ -140,6 +140,12 @@ chmod -R go-w "$DIR"
     if [ -n "$EXTRA" ]; then
         printf '%s\n' "$EXTRA"
     fi
+    for name in ENDPOINT KEY CONTROL_KEY INTERVAL CA ALLOW_HTTP COMMANDS_ENDPOINT; do
+        eval "value=\${DIYINFERENCE_ORCHESTRATOR_$name:-}"
+        if [ -n "$value" ]; then
+            printf 'DIYINFERENCE_ORCHESTRATOR_%s=%s\n' "$name" "$value"
+        fi
+    done
 } > "$CONF/env"
 chmod 0600 "$CONF/env"
 

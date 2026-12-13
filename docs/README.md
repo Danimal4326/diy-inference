@@ -1,5 +1,10 @@
 # Documentation
 
+## How-to
+
+- [Web console](how-to/webui.md): views, stats, restart and reboot controls.
+- [Orchestrator reporting and control](how-to/orchestrator.md): report keys, control actions and environment.
+
 ## Reference
 
 - [Configuration](reference/configuration.md): model, device, HTTP and conversion settings.

@@ -22,3 +22,6 @@ diy-inference = "diy_inference.server:main"
 [tool.setuptools.packages.find]
 include = ["diy_inference*"]
 exclude = ["diy_inference.tests*"]
+
+[tool.setuptools.package-data]
+diy_inference = ["webui.html", "webui.css", "webui.js"]

@@ -32,12 +32,16 @@ The daemon owns one detector and one converter. Clients send RGB frames to `/inf
 
 The process is independent of the device projects. Key and port only need the URL or the `diy-inference` network, so removing either client leaves the service running. The paths, API version, client modes and uninstall rules are in [docs/reference/install-contract.md](docs/reference/install-contract.md).
 
+The daemon also serves a local console at `http://127.0.0.1:8090/` and can report to a diy-orchestrator as its own project. The console shows request counts, latency, labels, host load and converter state, with restart and reboot controls. It does not select models; the client projects and the model library do that.
+
 ## Features
 
 - One loaded detector, shared by local clients.
 - HTTP health and inference endpoints.
 - ONNX, OpenVINO and Rockchip RKNN detector backends.
 - A model converter child for the model-export jobs.
+- A local console with request, error, latency, label and host statistics.
+- Restart and host-reboot controls, also exposed through the orchestrator.
 - Local systemd/launchd and Docker deployment.
 - Optional bearer-token authentication for remote clients.
 
@@ -89,6 +93,10 @@ deploy/docker/install.sh --model /path/to/yolov9-s-320.onnx
 The installers create a token for a non-loopback bind, keep state under the host state directory and default to `127.0.0.1:8090`. They copy the detector model into that state directory. Re-running one updates the code, preserves the device setting and restarts the service. A client uninstall does not remove the service; use `deploy/*/uninstall.sh` explicitly. Docker publishes loopback by default and mounts one host state directory.
 
 Clients use `http://127.0.0.1:8090` by default. A remote client sets the URL and, if configured, the token.
+
+Open the local console at `http://127.0.0.1:8090/`; the guide is
+[docs/how-to/webui.md](docs/how-to/webui.md). Reporting to an orchestrator is in
+[docs/how-to/orchestrator.md](docs/how-to/orchestrator.md).
 
 ## Configuration
 

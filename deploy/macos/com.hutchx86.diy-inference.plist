@@ -36,6 +36,20 @@
     <string>__ACCEL__</string>
     <key>DIY_INFERENCE_THREADS</key>
     <string>__THREADS__</string>
+    <key>DIYINFERENCE_ORCHESTRATOR_ENDPOINT</key>
+    <string>__ORCH_ENDPOINT__</string>
+    <key>DIYINFERENCE_ORCHESTRATOR_KEY</key>
+    <string>__ORCH_KEY__</string>
+    <key>DIYINFERENCE_ORCHESTRATOR_CONTROL_KEY</key>
+    <string>__ORCH_CONTROL__</string>
+    <key>DIYINFERENCE_ORCHESTRATOR_INTERVAL</key>
+    <string>__ORCH_INTERVAL__</string>
+    <key>DIYINFERENCE_ORCHESTRATOR_CA</key>
+    <string>__ORCH_CA__</string>
+    <key>DIYINFERENCE_ORCHESTRATOR_ALLOW_HTTP</key>
+    <string>__ORCH_HTTP__</string>
+    <key>DIYINFERENCE_ORCHESTRATOR_COMMANDS_ENDPOINT</key>
+    <string>__ORCH_COMMANDS__</string>
   </dict>
   <key>RunAtLoad</key>
   <true/>

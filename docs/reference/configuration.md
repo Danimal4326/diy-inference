@@ -15,6 +15,7 @@
 | `DIY_INFERENCE_MODEL_LIBRARY` | `<state>/models` | Installed model library |
 | `DIY_INFERENCE_CONVERT_PYTHON` | empty | Converter venv Python; omit to disable conversion |
 | `DIY_INFERENCE_RUN_JOB` | installed `tools/model_export/run_job.py` | Conversion runner path |
+| `DIY_INFERENCE_UI_HOSTS` | empty | Extra hostnames allowed by the console Host check |
 
 `GET /health` is unauthenticated and returns `ok`, `service`, `api`, `version`,
 the model, the loaded provider and whether the converter child is running.

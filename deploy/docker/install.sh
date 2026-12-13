@@ -78,6 +78,10 @@ esac
 
 STATE_ABS=$(CDPATH= cd -- "$STATE" && pwd)
 umask 077
+ORCH_EXTRA=""
+if [ -f "$ENV_FILE" ]; then
+    ORCH_EXTRA=$(grep '^DIYINFERENCE_ORCHESTRATOR_' "$ENV_FILE" || true)
+fi
 cat > "$ENV_FILE" <<EOF
 DIY_INFERENCE_STATE_DIR=$STATE_ABS
 DIY_INFERENCE_PUBLISH=$PUBLISH
@@ -86,6 +90,9 @@ DIY_INFERENCE_MODEL=$MODEL_IN_CONTAINER
 EOF
 if [ -n "$DEVICE" ]; then
     printf 'DIY_INFERENCE_DEVICE=%s\n' "$DEVICE" >> "$ENV_FILE"
+fi
+if [ -n "$ORCH_EXTRA" ]; then
+    printf '%s\n' "$ORCH_EXTRA" >> "$ENV_FILE"
 fi
 chmod 0600 "$ENV_FILE"
 

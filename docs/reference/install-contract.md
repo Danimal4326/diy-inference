@@ -54,9 +54,19 @@ these local candidates. The first healthy compatible service wins; a client's
 implementation may order the local ones differently.
 
 - `http://127.0.0.1:8090`
+- `http://127.0.0.1:8091`
+- `http://127.0.0.1:8092`
 - `http://host.docker.internal:8090`
 - `http://inference:8090`
+- `http://inference:8091`
+- `http://inference:8092`
 - `http://diy-inference:8090`
+- `http://diy-inference:8091`
+- `http://diy-inference:8092`
+
+A newly installed local instance uses 8092 so it never collides with the
+diy-key web UI on 8091 or the diy-port web UI on 8090. Clients also probe 8090
+and 8091 for an existing service.
 
 The token is sent only to the configured URL. A Docker client on the
 `diy-inference` network may reach the service by either network alias. A
@@ -116,10 +126,10 @@ failure.
 `local` never installs the daemon and never contacts one. `remote` never
 installs; it requires a healthy URL and, when configured, a token.
 
-Until the client installers implement these flags, diy-key selects with
-`DIYKEY_MODELD_MODE=auto|local|remote|off` and diy-port selects with
-`AIPORT_DETECTOR` plus `AIPORT_MODELD_URL`. The daemon contract above is stable
-across both paths.
+The key and port installers implement these flags. Their environment variables
+remain supported for existing installs: diy-key selects with
+`DIYKEY_MODELD_MODE=auto|local|remote|off`; diy-port selects with
+`AIPORT_DETECTOR` plus `AIPORT_MODELD_URL`.
 
 ## Installer behaviour
 

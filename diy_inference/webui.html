@@ -1,0 +1,57 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<meta name="csrf" content="{{CSRF}}">
+<title>diy-inference · {{MODEL}}</title>
+<link rel="stylesheet" href="/webui.css">
+</head>
+<body>
+<header class="top">
+  <div class="wrap top-row">
+    <div class="brand"><span class="mark">di</span><span>diy-inference <small>{{MODEL}}</small></span></div>
+    <div class="status" id="status"><span class="pill idle">loading</span></div>
+    <button class="btn" id="mode" type="button">Auto</button>
+  </div>
+  <nav class="wrap tabs">
+    <a href="#overview" data-view="overview" aria-current="page">Overview</a>
+    <a href="#activity" data-view="activity">Activity</a>
+    <a href="#system" data-view="system">System</a>
+  </nav>
+</header>
+<main class="wrap">
+  <section id="view-overview">
+    <div class="head"><h1>Overview</h1><span class="muted" id="uptime"></span></div>
+    <div class="cards" id="cards"></div>
+    <div class="grid">
+      <section class="panel"><div class="panel-head"><h2>Recent work</h2><a href="#activity">See all</a></div><ul class="feed" id="recent"></ul></section>
+      <section class="panel"><div class="panel-head"><h2>Labels</h2></div><div class="labels" id="labels"></div></section>
+    </div>
+  </section>
+  <section id="view-activity" hidden>
+    <div class="head"><h1>Activity</h1><span class="muted">Last 50 inference requests</span></div>
+    <section class="panel"><ul class="feed" id="activity"></ul></section>
+  </section>
+  <section id="view-system" hidden>
+    <div class="head"><h1>System</h1></div>
+    <div class="cards" id="system"></div>
+    <section class="panel">
+      <div class="panel-head"><h2>Controls</h2><span class="muted">CSRF protected</span></div>
+      <p class="note">Restart exits the process; systemd, launchd or Compose starts it again. Reboot asks the host to restart and needs confirmation.</p>
+      <div class="actions">
+        <button class="btn" id="restart" type="button">Restart service</button>
+        <button class="btn danger" id="reboot" type="button">Reboot host</button>
+      </div>
+      <p class="result" id="result" aria-live="polite"></p>
+    </section>
+    <section class="panel"><div class="panel-head"><h2>About</h2></div><dl class="kv">
+      <dt>Version</dt><dd>{{VERSION}}</dd><dt>API</dt><dd>1</dd><dt>Model</dt><dd id="about-model">{{MODEL}}</dd>
+    </dl></section>
+  </section>
+</main>
+<script src="/webui.js"></script>
+</body>
+</html>

@@ -90,10 +90,24 @@ fi
 
 ACCEL=${DIY_INFERENCE_ACCEL:-}
 THREADS=${DIY_INFERENCE_THREADS:-}
+ORCH_ENDPOINT=${DIYINFERENCE_ORCHESTRATOR_ENDPOINT:-}
+ORCH_KEY=${DIYINFERENCE_ORCHESTRATOR_KEY:-}
+ORCH_CONTROL=${DIYINFERENCE_ORCHESTRATOR_CONTROL_KEY:-}
+ORCH_INTERVAL=${DIYINFERENCE_ORCHESTRATOR_INTERVAL:-}
+ORCH_CA=${DIYINFERENCE_ORCHESTRATOR_CA:-}
+ORCH_HTTP=${DIYINFERENCE_ORCHESTRATOR_ALLOW_HTTP:-}
+ORCH_COMMANDS=${DIYINFERENCE_ORCHESTRATOR_COMMANDS_ENDPOINT:-}
 if [ -f "$PLIST" ] && command -v plutil >/dev/null 2>&1; then
     [ -z "$DEVICE" ] && DEVICE=$(plutil -extract EnvironmentVariables.DIY_INFERENCE_DEVICE raw -o - "$PLIST" 2>/dev/null || true)
     [ -z "$ACCEL" ] && ACCEL=$(plutil -extract EnvironmentVariables.DIY_INFERENCE_ACCEL raw -o - "$PLIST" 2>/dev/null || true)
     [ -z "$THREADS" ] && THREADS=$(plutil -extract EnvironmentVariables.DIY_INFERENCE_THREADS raw -o - "$PLIST" 2>/dev/null || true)
+    [ -z "$ORCH_ENDPOINT" ] && ORCH_ENDPOINT=$(plutil -extract EnvironmentVariables.DIYINFERENCE_ORCHESTRATOR_ENDPOINT raw -o - "$PLIST" 2>/dev/null || true)
+    [ -z "$ORCH_KEY" ] && ORCH_KEY=$(plutil -extract EnvironmentVariables.DIYINFERENCE_ORCHESTRATOR_KEY raw -o - "$PLIST" 2>/dev/null || true)
+    [ -z "$ORCH_CONTROL" ] && ORCH_CONTROL=$(plutil -extract EnvironmentVariables.DIYINFERENCE_ORCHESTRATOR_CONTROL_KEY raw -o - "$PLIST" 2>/dev/null || true)
+    [ -z "$ORCH_INTERVAL" ] && ORCH_INTERVAL=$(plutil -extract EnvironmentVariables.DIYINFERENCE_ORCHESTRATOR_INTERVAL raw -o - "$PLIST" 2>/dev/null || true)
+    [ -z "$ORCH_CA" ] && ORCH_CA=$(plutil -extract EnvironmentVariables.DIYINFERENCE_ORCHESTRATOR_CA raw -o - "$PLIST" 2>/dev/null || true)
+    [ -z "$ORCH_HTTP" ] && ORCH_HTTP=$(plutil -extract EnvironmentVariables.DIYINFERENCE_ORCHESTRATOR_ALLOW_HTTP raw -o - "$PLIST" 2>/dev/null || true)
+    [ -z "$ORCH_COMMANDS" ] && ORCH_COMMANDS=$(plutil -extract EnvironmentVariables.DIYINFERENCE_ORCHESTRATOR_COMMANDS_ENDPOINT raw -o - "$PLIST" 2>/dev/null || true)
 fi
 
 cp -a "$REPO/diy_inference" "$DIR/"
@@ -131,6 +145,13 @@ sed -e "s|__PYTHON__|$DIR/.venv/bin/python|g" \
     -e "s|__DEVICE__|$DEVICE|g" \
     -e "s|__ACCEL__|$ACCEL|g" \
     -e "s|__THREADS__|$THREADS|g" \
+    -e "s|__ORCH_ENDPOINT__|$ORCH_ENDPOINT|g" \
+    -e "s|__ORCH_KEY__|$ORCH_KEY|g" \
+    -e "s|__ORCH_CONTROL__|$ORCH_CONTROL|g" \
+    -e "s|__ORCH_INTERVAL__|$ORCH_INTERVAL|g" \
+    -e "s|__ORCH_CA__|$ORCH_CA|g" \
+    -e "s|__ORCH_HTTP__|$ORCH_HTTP|g" \
+    -e "s|__ORCH_COMMANDS__|$ORCH_COMMANDS|g" \
     "$HERE/com.hutchx86.diy-inference.plist" > "$PLIST"
 
 wait_health() {
