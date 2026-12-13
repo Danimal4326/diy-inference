@@ -12,10 +12,10 @@
 python3 -m venv .venv
 . .venv/bin/activate
 pip install -e .
-diy-inference --model /path/to/yolov9-s-320.onnx
+diy-inference --model /path/to/yolov9-s-320.onnx --bind 127.0.0.1
 ```
 
-The service listens on `0.0.0.0:8090` and exposes `GET /health` and `POST /infer`. Set `DIY_INFERENCE_TOKEN` to require a bearer token.
+The service listens on `127.0.0.1:8090` and exposes `GET /health` and `POST /infer`. A non-loopback bind requires a token; the installer generates one for that case. A manual start can set `DIY_INFERENCE_TOKEN` or `DIY_INFERENCE_TOKEN_FILE`.
 
 ## At a glance
 
@@ -30,7 +30,7 @@ The service listens on `0.0.0.0:8090` and exposes `GET /health` and `POST /infer
 
 The daemon owns one detector and one converter. Clients send RGB frames to `/infer` and receive COCO labels and boxes. It can also run conversion jobs from a shared jobs folder and install the result into a model library.
 
-The process is independent of the device projects. Key and port only need the URL or the `diy-inference` network, so removing either client leaves the service running.
+The process is independent of the device projects. Key and port only need the URL or the `diy-inference` network, so removing either client leaves the service running. The paths, API version, client modes and uninstall rules are in [docs/reference/install-contract.md](docs/reference/install-contract.md).
 
 ## Features
 
@@ -71,20 +71,22 @@ tests/              unit tests
 Linux:
 
 ```sh
-sudo deploy/linux/install.sh
+sudo deploy/linux/install.sh --model /path/to/yolov9-s-320.onnx
 ```
 
 macOS:
 
 ```sh
-deploy/macos/install.sh
+deploy/macos/install.sh --model /path/to/yolov9-s-320.onnx
 ```
 
 Docker:
 
 ```sh
-docker compose -f deploy/docker/compose.yaml up -d --build
+deploy/docker/install.sh --model /path/to/yolov9-s-320.onnx
 ```
+
+The installers create a token for a non-loopback bind, keep state under the host state directory and default to `127.0.0.1:8090`. They copy the detector model into that state directory. Re-running one updates the code, preserves the device setting and restarts the service. A client uninstall does not remove the service; use `deploy/*/uninstall.sh` explicitly. Docker publishes loopback by default and mounts one host state directory.
 
 Clients use `http://127.0.0.1:8090` by default. A remote client sets the URL and, if configured, the token.
 
@@ -94,9 +96,10 @@ Clients use `http://127.0.0.1:8090` by default. A remote client sets the URL and
 | --- | --- | --- |
 | `DIY_INFERENCE_MODEL` | required | Detector model path |
 | `DIY_INFERENCE_DEVICE` | empty | `rknn` for the Rockchip NPU |
-| `DIY_INFERENCE_BIND` | `0.0.0.0` | Listen address |
+| `DIY_INFERENCE_BIND` | `127.0.0.1` | Listen address; non-loopback needs a token |
 | `DIY_INFERENCE_PORT` | `8090` | Listen port |
 | `DIY_INFERENCE_TOKEN` | empty | Bearer token for remote clients |
+| `DIY_INFERENCE_TOKEN_FILE` | empty | Read the token from this file when no value is set |
 | `DIY_INFERENCE_STATE_DIR` | XDG state | State, jobs and model library root |
 | `DIY_INFERENCE_CONVERT_JOBS` | `<state>/convert-jobs` | Conversion jobs |
 | `DIY_INFERENCE_MODEL_LIBRARY` | `<state>/models` | Installed models |
@@ -127,7 +130,7 @@ This is a proof of concept, provided as is, without warranty of any kind. The au
 
 ## Security
 
-The HTTP endpoint can access a loaded model and, when configured, the converter. Bind it to a trusted network, set `DIY_INFERENCE_TOKEN` for remote clients, and keep model and job directories outside the repository.
+The HTTP endpoint can access a loaded model and, when configured, the converter. It binds to loopback by default. A non-loopback bind requires a token; keep the token file mode 0600 and keep model and job directories outside the repository. A remote client over plain HTTP exposes its bearer token to the network; terminate TLS in front of the service or keep it on a trusted network.
 
 ## License
 

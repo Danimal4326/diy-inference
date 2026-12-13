@@ -6,9 +6,10 @@ Wants=network-online.target
 [Service]
 Type=simple
 User=root
-WorkingDirectory=/opt/diy-inference
-EnvironmentFile=-/etc/diy-inference/env
-ExecStart=/opt/diy-inference/.venv/bin/python -m diy_inference
+UMask=0077
+WorkingDirectory=__DIR__
+EnvironmentFile=-__CONF__/env
+ExecStart=__DIR__/.venv/bin/python -m diy_inference
 Restart=always
 RestartSec=3
 NoNewPrivileges=true

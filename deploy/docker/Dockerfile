@@ -14,12 +14,12 @@ RUN pip install --no-cache-dir .
 RUN python -m venv /export-venv \
     && /export-venv/bin/pip install --no-cache-dir -r tools/model_export/requirements.txt
 
-ENV DIY_INFERENCE_MODEL=/models/yolov9-s-320.onnx \
-    DIY_INFERENCE_CONVERT_JOBS=/convert-jobs \
-    DIY_INFERENCE_MODEL_LIBRARY=/models-lib \
+ENV DIY_INFERENCE_MODEL=/state/models/yolov9-s-320.onnx \
+    DIY_INFERENCE_CONVERT_JOBS=/state/convert-jobs \
+    DIY_INFERENCE_MODEL_LIBRARY=/state/models \
     DIY_INFERENCE_CONVERT_PYTHON=/export-venv/bin/python \
     PYTHONUNBUFFERED=1
 
-VOLUME ["/models", "/models-lib", "/convert-jobs"]
+VOLUME ["/state"]
 EXPOSE 8090
 CMD ["python", "-m", "diy_inference"]

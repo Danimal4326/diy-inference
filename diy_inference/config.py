@@ -31,3 +31,18 @@ def torch_threads():
         except ValueError:
             pass
     return min(8, os.cpu_count() or 1)
+
+
+def token(value="", path=""):
+    """Read the bearer token from a value, the environment or a token file."""
+    raw = (value or os.environ.get("DIY_INFERENCE_TOKEN") or "").strip()
+    if raw:
+        return raw
+    token_path = (path or os.environ.get("DIY_INFERENCE_TOKEN_FILE") or "").strip()
+    if not token_path:
+        return ""
+    try:
+        with open(os.path.expanduser(token_path), encoding="utf-8") as f:
+            return f.read().strip()
+    except OSError as e:
+        raise ValueError(f"cannot read DIY_INFERENCE_TOKEN_FILE {token_path}: {e}") from e

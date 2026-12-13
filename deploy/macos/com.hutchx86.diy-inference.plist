@@ -16,6 +16,26 @@
     <string>__MODEL__</string>
     <key>DIY_INFERENCE_STATE_DIR</key>
     <string>__STATE__</string>
+    <key>DIY_INFERENCE_BIND</key>
+    <string>__BIND__</string>
+    <key>DIY_INFERENCE_PORT</key>
+    <string>__PORT__</string>
+    <key>DIY_INFERENCE_TOKEN_FILE</key>
+    <string>__TOKEN_FILE__</string>
+    <key>DIY_INFERENCE_CONVERT_JOBS</key>
+    <string>__JOBS__</string>
+    <key>DIY_INFERENCE_MODEL_LIBRARY</key>
+    <string>__LIBRARY__</string>
+    <key>DIY_INFERENCE_CONVERT_PYTHON</key>
+    <string>__CONVERT__</string>
+    <key>DIY_INFERENCE_RUN_JOB</key>
+    <string>__RUN_JOB__</string>
+    <key>DIY_INFERENCE_DEVICE</key>
+    <string>__DEVICE__</string>
+    <key>DIY_INFERENCE_ACCEL</key>
+    <string>__ACCEL__</string>
+    <key>DIY_INFERENCE_THREADS</key>
+    <string>__THREADS__</string>
   </dict>
   <key>RunAtLoad</key>
   <true/>

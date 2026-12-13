@@ -2,7 +2,18 @@
 """Dependency-free client for the diy-inference HTTP service."""
 import json
 import os
+import time
+from http.client import HTTPException
 from urllib import error, request
+
+SERVICE = "diy-inference"
+API_VERSION = 1
+DEFAULT_URLS = (
+    "http://127.0.0.1:8090",
+    "http://host.docker.internal:8090",
+    "http://inference:8090",
+    "http://diy-inference:8090",
+)
 
 
 class InferenceError(RuntimeError):
@@ -25,17 +36,61 @@ def base_url(value=None):
 
 
 def token(value=None):
-    raw = value if value is not None else os.environ.get("DIY_INFERENCE_TOKEN", "")
-    return raw.strip()
+    if value is not None:
+        return value.strip()
+    raw = os.environ.get("DIY_INFERENCE_TOKEN", "").strip()
+    if raw:
+        return raw
+    path = (os.environ.get("DIY_INFERENCE_TOKEN_FILE") or "").strip()
+    if not path:
+        return ""
+    try:
+        with open(os.path.expanduser(path), encoding="utf-8") as f:
+            return f.read().strip()
+    except OSError as e:
+        raise InferenceError(f"cannot read DIY_INFERENCE_TOKEN_FILE {path}: {e}") from e
 
 
 def healthy(url=None, timeout=1.5):
+    return health(url, timeout) is not None
+
+
+def health(url=None, timeout=1.5):
+    """Return the health object for a compatible diy-inference daemon, or None."""
     try:
         with _open(base_url(url) + "/health", timeout) as resp:
-            body = json.loads(resp.read())
-    except (OSError, ValueError, error.HTTPError):
-        return False
-    return isinstance(body, dict) and bool(body.get("ok"))
+            body = json.loads(resp.read(1 << 20))
+    except (OSError, ValueError, HTTPException, error.HTTPError):
+        return None
+    if not isinstance(body, dict) or body.get("ok") is not True:
+        return None
+    if body.get("service") != SERVICE:
+        return None
+    api = body.get("api")
+    if type(api) is not int or api != API_VERSION:
+        return None
+    return body
+
+
+def discover(urls=None, wait=0.0, timeout=0.5):
+    """Return (url, health) for the first compatible daemon, or None."""
+    candidates = []
+    configured = (os.environ.get("DIY_INFERENCE_URL") or "").strip()
+    if configured:
+        candidates.append(base_url(configured))
+    for url in (urls or DEFAULT_URLS):
+        if url not in candidates:
+            candidates.append(url)
+    deadline = time.monotonic() + max(0.0, wait)
+    while True:
+        for url in candidates:
+            found = health(url, timeout)
+            if found is not None:
+                return url, found
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return None
+        time.sleep(min(0.5, remaining))
 
 
 def detect(image_rgb, width=None, height=None, *, url=None, token_value=None,
@@ -58,7 +113,11 @@ def detect(image_rgb, width=None, height=None, *, url=None, token_value=None,
         "X-Frame-Height": str(height),
         "X-Frame-Format": "rgb24",
     }
-    bearer = token(token_value)
+    bearer = ""
+    if token_value is not None:
+        bearer = token(token_value)
+    elif base_url(url) == base_url():
+        bearer = token()
     if bearer:
         headers["Authorization"] = "Bearer " + bearer
     req = request.Request(base_url(url) + "/infer", data=body, headers=headers,
@@ -68,7 +127,7 @@ def detect(image_rgb, width=None, height=None, *, url=None, token_value=None,
             answer = json.loads(resp.read())
     except error.HTTPError as e:
         raise InferenceError(e.read().decode("utf-8", "replace") or str(e)) from e
-    except (OSError, ValueError) as e:
+    except (OSError, ValueError, HTTPException) as e:
         raise InferenceError(str(e)) from e
     if not isinstance(answer, dict):
         raise InferenceError("unexpected inference response")

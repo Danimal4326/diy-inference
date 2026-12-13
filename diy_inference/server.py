@@ -14,9 +14,12 @@ import cv2
 import numpy as np
 
 from .detector import Detector
+from . import __version__, config
 
 log = logging.getLogger("diy_inference")
 MAX_FRAME = 64 << 20
+API_VERSION = 1
+SERVICE = "diy-inference"
 
 
 class _Handler(BaseHTTPRequestHandler):
@@ -39,13 +42,19 @@ class _Handler(BaseHTTPRequestHandler):
             return True
         header = self.headers.get("Authorization", "")
         prefix = "Bearer "
-        return header.startswith(prefix) and hmac.compare_digest(header[len(prefix):], token)
+        if not header.startswith(prefix):
+            return False
+        try:
+            return hmac.compare_digest(header[len(prefix):], token)
+        except TypeError:
+            return False
 
     def do_GET(self):
         if self.path.split("?", 1)[0] not in ("/health", "/"):
             self._json(404, {"error": "not found"})
             return
-        self._json(200, {"ok": True, "service": "diy-inference",
+        self._json(200, {"ok": True, "service": SERVICE,
+                         "api": API_VERSION, "version": __version__,
                          "model": self.server.model, "device": self.server.device,
                          "converter": self.server.converter is not None})
 
@@ -104,6 +113,7 @@ def _start_converter(stop):
     _protect_parent_env()
     env = os.environ.copy()
     env.pop("DIY_INFERENCE_TOKEN", None)
+    env.pop("DIY_INFERENCE_TOKEN_FILE", None)
     env.setdefault("DIY_INFERENCE_CONVERT_JOBS", "/convert-jobs")
     env.setdefault("DIY_INFERENCE_MODEL_LIBRARY", "/models-lib")
     proc = subprocess.Popen([python, "-u", run_job], env=env)
@@ -120,17 +130,30 @@ def _start_converter(stop):
     return proc
 
 
+def _loopback(bind):
+    return bind in ("127.0.0.1", "::1", "localhost")
+
+
 def main():
     parser = argparse.ArgumentParser(prog="diy-inference")
     parser.add_argument("--model", default=os.environ.get("DIY_INFERENCE_MODEL")
                         or os.environ.get("DIYKEY_RAM_MODEL", ""))
-    parser.add_argument("--bind", default=os.environ.get("DIY_INFERENCE_BIND", "0.0.0.0"))
+    parser.add_argument("--bind", default=os.environ.get("DIY_INFERENCE_BIND", "127.0.0.1"))
     parser.add_argument("--port", type=int,
                         default=int(os.environ.get("DIY_INFERENCE_PORT", "8090")))
-    parser.add_argument("--token", default=os.environ.get("DIY_INFERENCE_TOKEN", ""))
+    parser.add_argument("--token", default="")
+    parser.add_argument("--token-file", default="")
     args = parser.parse_args()
     if not args.model:
         parser.error("--model or DIY_INFERENCE_MODEL is required")
+    try:
+        token = config.token(args.token, args.token_file)
+    except ValueError as e:
+        parser.error(str(e))
+    if token == "" and not _loopback(args.bind):
+        parser.error("a non-loopback bind requires DIY_INFERENCE_TOKEN or --token-file")
+    if token and not token.isascii():
+        parser.error("the bearer token must be ASCII")
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     server = _Server((args.bind, args.port), _Handler)
@@ -138,7 +161,7 @@ def main():
     server.model_lock = threading.Lock()
     server.model = args.model
     server.device = server.detector.session.get_providers()[0]
-    server.token = args.token
+    server.token = token
     stop = threading.Event()
     server.converter = _start_converter(stop)
 
