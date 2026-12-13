@@ -1,0 +1,5 @@
+# The upstream model-export sample image; not lab data.
+path:tools/model_export/bus.jpg
+# Upstream model hashes in the exporter table.
+path:tools/model_export/export_owlv2.py
+allow:[0-9a-f]{64}

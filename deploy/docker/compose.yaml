@@ -1,0 +1,40 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# One shared detector and converter service for every key and port on this host.
+# The service owns the model and NPU/GPU context; clients only call :8090.
+name: diy-inference
+
+services:
+  inference:
+    build:
+      context: ../..
+      dockerfile: deploy/docker/Dockerfile
+    image: diy-inference:local
+    command: ["python", "-m", "diy_inference"]
+    working_dir: /opt/diy-inference
+    restart: unless-stopped
+    init: true
+    environment:
+      DIY_INFERENCE_MODEL: ${DIY_INFERENCE_MODEL:-/models/yolov9-s-320.onnx}
+      DIY_INFERENCE_DEVICE: ${DIY_INFERENCE_DEVICE:-}
+      DIY_INFERENCE_CONVERT_JOBS: /convert-jobs
+      DIY_INFERENCE_MODEL_LIBRARY: /models-lib
+      DIY_INFERENCE_TOKEN: ${DIY_INFERENCE_TOKEN:-}
+    volumes:
+      - ${DIY_INFERENCE_MODELS_DIR:-./models}:/models:ro
+      - ${DIY_INFERENCE_MODEL_LIBRARY_DIR:-./models-lib}:/models-lib
+      - ${DIY_INFERENCE_CONVERT_JOBS_DIR:-./convert-jobs}:/convert-jobs
+    ports:
+      - "8090:8090"
+    networks: [diy-inference]
+    security_opt: [no-new-privileges:true]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8090/health', timeout=2)"]
+      interval: 10s
+      timeout: 4s
+      retries: 12
+      start_period: 20s
+
+networks:
+  diy-inference:
+    name: diy-inference

@@ -1,0 +1,18 @@
+[Unit]
+Description=diy-inference detector and model converter
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=root
+WorkingDirectory=/opt/diy-inference
+EnvironmentFile=-/etc/diy-inference/env
+ExecStart=/opt/diy-inference/.venv/bin/python -m diy_inference
+Restart=always
+RestartSec=3
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

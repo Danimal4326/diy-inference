@@ -1,0 +1,24 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "diy-inference"
+version = "0.1.0"
+description = "A shared detector and model-conversion service for the DIY device projects"
+readme = "README.md"
+requires-python = ">=3.11"
+license = "AGPL-3.0-or-later"
+dependencies = [
+    "numpy>=1.26",
+    "opencv-python-headless>=4.9",
+    "onnxruntime>=1.18",
+]
+
+[project.scripts]
+diy-inference = "diy_inference.server:main"
+
+[tool.setuptools.packages.find]
+include = ["diy_inference*"]
+exclude = ["diy_inference.tests*"]
