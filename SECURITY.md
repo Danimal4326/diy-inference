@@ -1,21 +1,12 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 # Security policy
 
-This is a proof of concept that presents a synthetic device identity on a
-network. Do not run it on hardware or networks you do not control.
+This service loads models and may expose an inference endpoint. Run it on hardware and networks you control.
 
 ## Reporting a vulnerability
 
-Report it privately, not in a public issue: on the repository's **Security** tab, choose
-**Report a vulnerability**. Include the affected version or commit, the smallest reproduction
-you can, and whether the issue also affects a real AI Key. Leave out your console's name,
-addresses and any camera footage or event text.
-
-Fixes go into `main`. The `v1` branch, kept for Protect 7.3, doesn't get them.
+Report it privately through the repository's **Security** tab. Include the affected version or commit, the smallest reproduction, and whether the model backend is ONNX, OpenVINO or RKNN. Do not include secrets, model licenses, camera footage or event text.
 
 ## What to keep in mind
 
-The adopt token and TLS private key are written mode 0600 and must stay out of
-version control. The emulator accepts the console's adoption POST without
-authentication, matching the real device, so never expose port 8080 to an
-untrusted network.
+The HTTP endpoint can use the loaded model and, when configured, the converter. Bind it to a trusted network. Set `DIY_INFERENCE_TOKEN` for any endpoint reachable beyond loopback. Keep models, conversion jobs and state outside the repository and mode 600 where they contain credentials or personal data.
