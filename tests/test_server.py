@@ -17,6 +17,27 @@ class FakeDetector:
         return [("person", 0.9, (1.0, 2.0, 3.0, 4.0))]
 
 
+class FakeFace:
+    def available(self):
+        return True
+
+    def detect(self, image):
+        return [{"box": [1, 2, 3, 4], "score": 0.9, "landmarks": [0] * 10,
+                 "embedding": [0.1] * 128, "sharpness": 12.0}]
+
+    def embed(self, image):
+        return [0.2] * 128
+
+
+class FakeLpr:
+    def available(self):
+        return True
+
+    def read(self, image):
+        return [{"text": "ABC123", "confidence": 0.9, "detection_confidence": 0.9,
+                 "ocr_confidence": 0.95, "box": [1, 2, 3, 4]}]
+
+
 class _Response:
     def __init__(self, body):
         self.body = json.dumps(body).encode()
@@ -38,6 +59,8 @@ class ServerTest(unittest.TestCase):
         self.httpd.model_lock = threading.Lock()
         self.httpd.model = "fixture.onnx"
         self.httpd.device = "CPU"
+        self.httpd.face = FakeFace()
+        self.httpd.lpr = FakeLpr()
         self.httpd.token = "secret"
         self.httpd.converter = None
         self.httpd.bind_host = "127.0.0.1"
@@ -137,6 +160,24 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(found, [{"label": "person", "score": 0.9,
                                   "box": [1.0, 2.0, 4.0, 6.0]}])
         self.assertEqual(self.httpd.stats.snapshot()["requests"], 1)
+
+    def test_face_and_lpr_endpoints(self):
+        from urllib import request
+        frame = np.zeros((2, 2, 3), dtype=np.uint8).tobytes()
+
+        def post(path):
+            req = request.Request(
+                self.url + path, method="POST", data=frame,
+                headers={"Authorization": "Bearer secret", "X-Frame-Width": "2",
+                         "X-Frame-Height": "2", "X-Frame-Format": "rgb24"})
+            with request.urlopen(req, timeout=2) as resp:
+                return json.loads(resp.read())
+
+        faces = post("/faces")
+        self.assertEqual(faces["faces"][0]["score"], 0.9)
+        self.assertEqual(len(post("/face-embed")["embedding"]), 128)
+        plates = post("/lpr")
+        self.assertEqual(plates["plates"][0]["text"], "ABC123")
 
     def test_console_and_status(self):
         with __import__("urllib.request", fromlist=["urlopen"]).urlopen(

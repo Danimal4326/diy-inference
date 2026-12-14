@@ -15,7 +15,7 @@ pip install -e .
 diy-inference --model /path/to/yolov9-s-320.onnx --bind 127.0.0.1
 ```
 
-The service listens on `127.0.0.1:8090` and exposes `GET /health` and `POST /infer`. A non-loopback bind requires a token; the installer generates one for that case. A manual start can set `DIY_INFERENCE_TOKEN` or `DIY_INFERENCE_TOKEN_FILE`.
+The service listens on `127.0.0.1:8090` and exposes `GET /health`, `POST /infer`, `POST /faces`, `POST /face-embed` and `POST /lpr`. A non-loopback bind requires a token; the installer generates one for that case. A manual start can set `DIY_INFERENCE_TOKEN` or `DIY_INFERENCE_TOKEN_FILE`.
 
 ## At a glance
 
@@ -28,7 +28,7 @@ The service listens on `127.0.0.1:8090` and exposes `GET /health` and `POST /inf
 
 ## How it works
 
-The daemon owns one detector and one converter. Clients send RGB frames to `/infer` and receive COCO labels and boxes. It can also run conversion jobs from a shared jobs folder and install the result into a model library.
+The daemon owns one detector and one converter. Clients send RGB frames to `/infer` and receive COCO labels and boxes. When face models are installed it also serves YuNet/SFace detection and embeddings on `/faces` and `/face-embed`; when `fast-alpr` is installed it serves plate reads on `/lpr`. It can also run conversion jobs from a shared jobs folder and install the result into a model library.
 
 The process is independent of the device projects. Key and port only need the URL or the `diy-inference` network, so removing either client leaves the service running. The paths, API version, client modes and uninstall rules are in [docs/reference/install-contract.md](docs/reference/install-contract.md).
 
@@ -75,20 +75,28 @@ tests/              unit tests
 Linux:
 
 ```sh
-sudo deploy/linux/install.sh --model /path/to/yolov9-s-320.onnx
+sudo deploy/linux/install.sh --model /path/to/yolov9-s-320.onnx \
+  --face-models /path/to/face-models
 ```
 
 macOS:
 
 ```sh
-deploy/macos/install.sh --model /path/to/yolov9-s-320.onnx
+deploy/macos/install.sh --model /path/to/yolov9-s-320.onnx \
+  --face-models /path/to/face-models
 ```
 
 Docker:
 
 ```sh
-deploy/docker/install.sh --model /path/to/yolov9-s-320.onnx
+deploy/docker/install.sh --model /path/to/yolov9-s-320.onnx \
+  --face-models /path/to/face-models
 ```
+
+The face model directory contains `face_detection_yunet_2023mar.onnx` and
+`face_recognition_sface_2021dec.onnx`. Omit `--face-models` if face endpoints
+are not needed. LPR requires the optional `fast-alpr` package, which the
+project installs; the plate models are fetched by that package on first use.
 
 The installers create a token for a non-loopback bind, keep state under the host state directory and default to `127.0.0.1:8090`. They copy the detector model into that state directory. Re-running one updates the code, preserves the device setting and restarts the service. A client uninstall does not remove the service; use `deploy/*/uninstall.sh` explicitly. Docker publishes loopback by default and mounts one host state directory.
 

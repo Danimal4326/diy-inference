@@ -13,11 +13,12 @@ STATE=${DIY_INFERENCE_STATE_DIR:-$DEFAULT_STATE}
 PUBLISH=${DIY_INFERENCE_PUBLISH:-127.0.0.1}
 PORT=${DIY_INFERENCE_PORT:-8090}
 MODEL=${DIY_INFERENCE_MODEL:-}
+FACE_MODELS=${DIY_INFERENCE_FACE_SOURCE:-}
 DEVICE=${DIY_INFERENCE_DEVICE:-}
 
 usage() {
     cat <<EOF
-usage: install.sh [--state DIR] [--model PATH] [--device NAME] [--publish ADDR] [--port PORT]
+usage: install.sh [--state DIR] [--model PATH] [--face-models DIR] [--device NAME] [--publish ADDR] [--port PORT]
 EOF
 }
 
@@ -25,6 +26,7 @@ while [ $# -gt 0 ]; do
     case "$1" in
         --state) STATE=$2; shift 2 ;;
         --model) MODEL=$2; shift 2 ;;
+        --face-models) FACE_MODELS=$2; shift 2 ;;
         --device) DEVICE=$2; shift 2 ;;
         --publish) PUBLISH=$2; shift 2 ;;
         --port) PORT=$2; shift 2 ;;
@@ -76,6 +78,14 @@ case "$MODEL" in
         ;;
 esac
 
+if [ -n "$FACE_MODELS" ]; then
+    [ -d "$FACE_MODELS" ] || { echo "install: face models dir not found: $FACE_MODELS" >&2; exit 2; }
+    install -d -m 0700 "$STATE/models/face"
+    for name in face_detection_yunet_2023mar.onnx face_recognition_sface_2021dec.onnx; do
+        [ -f "$FACE_MODELS/$name" ] || { echo "install: missing $FACE_MODELS/$name" >&2; exit 2; }
+        cp -L "$FACE_MODELS/$name" "$STATE/models/face/$name"
+    done
+fi
 STATE_ABS=$(CDPATH= cd -- "$STATE" && pwd)
 umask 077
 ORCH_EXTRA=""

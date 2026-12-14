@@ -23,6 +23,7 @@ class DeploymentTest(unittest.TestCase):
                      "deploy/docker/install.sh"):
             text = read(path)
             self.assertIn("--model", text)
+            self.assertIn("--face-models", text)
             self.assertIn("token", text)
 
     def test_docker_installer_keeps_state_outside_the_checkout(self):

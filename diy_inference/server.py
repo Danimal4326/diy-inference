@@ -15,7 +15,7 @@ import cv2
 import numpy as np
 
 from .detector import Detector
-from . import __version__, config, orchestrator, stats as stats_mod, webui
+from . import __version__, config, face as face_mod, lpr as lpr_mod, orchestrator, stats as stats_mod, webui
 
 log = logging.getLogger("diy_inference")
 MAX_FRAME = 64 << 20
@@ -50,13 +50,31 @@ class _Handler(BaseHTTPRequestHandler):
         except TypeError:
             return False
 
+    def _read_frame(self):
+        width = int(self.headers["X-Frame-Width"])
+        height = int(self.headers["X-Frame-Height"])
+        if self.headers.get("X-Frame-Format") != "rgb24":
+            raise ValueError("only rgb24 frames are supported")
+        size = width * height * 3
+        if not 0 < size <= MAX_FRAME:
+            raise ValueError("invalid frame size")
+        raw = self.rfile.read(size)
+        if len(raw) != size:
+            raise ValueError("short frame")
+        image = np.frombuffer(raw, np.uint8).reshape(height, width, 3)
+        return cv2.cvtColor(image, cv2.COLOR_RGB2BGR)
+
     def do_GET(self):
         path = self.path.split("?", 1)[0]
         if path == "/health":
+            face = getattr(self.server, "face", None)
+            lpr = getattr(self.server, "lpr", None)
             self._json(200, {"ok": True, "service": SERVICE,
                              "api": API_VERSION, "version": __version__,
                              "model": self.server.model, "device": self.server.device,
-                             "converter": self.server.converter is not None})
+                             "converter": self.server.converter is not None,
+                             "face": bool(face and face.available()),
+                             "lpr": bool(lpr and lpr.available())})
             return
         if path == "/":
             if not webui._host_ok(self, self.server):
@@ -116,6 +134,43 @@ class _Handler(BaseHTTPRequestHandler):
             code, answer = webui.control(self.server, body)
             self._json(code, answer)
             return
+        if path in ("/faces", "/face-embed", "/lpr"):
+            if not self._authorized():
+                self._json(401, {"error": "unauthorized"})
+                return
+            try:
+                bgr = self._read_frame()
+            except Exception as e:  # noqa: BLE001
+                self._json(400, {"error": str(e)})
+                return
+            if path == "/lpr":
+                service = getattr(self.server, "lpr", None)
+                if service is None or not service.available():
+                    self._json(503, {"error": "lpr model is not configured"})
+                    return
+                try:
+                    plates = service.read(bgr)
+                except Exception as e:  # noqa: BLE001
+                    log.warning("LPR request failed: %s", e)
+                    self._json(503, {"error": str(e)})
+                    return
+                self._json(200, {"plates": plates})
+                return
+            service = getattr(self.server, "face", None)
+            if service is None or not service.available():
+                self._json(503, {"error": "face models are not configured"})
+                return
+            try:
+                if path == "/face-embed":
+                    faces = {"embedding": service.embed(bgr)}
+                else:
+                    faces = {"faces": service.detect(bgr)}
+            except Exception as e:  # noqa: BLE001
+                log.warning("face request failed: %s", e)
+                self._json(503, {"error": str(e)})
+                return
+            self._json(200, faces)
+            return
         if path != "/infer":
             self._json(404, {"error": "not found"})
             return
@@ -124,18 +179,7 @@ class _Handler(BaseHTTPRequestHandler):
             return
         started = time.monotonic()
         try:
-            width = int(self.headers["X-Frame-Width"])
-            height = int(self.headers["X-Frame-Height"])
-            if self.headers.get("X-Frame-Format") != "rgb24":
-                raise ValueError("only rgb24 frames are supported")
-            size = width * height * 3
-            if not 0 < size <= MAX_FRAME:
-                raise ValueError("invalid frame size")
-            raw = self.rfile.read(size)
-            if len(raw) != size:
-                raise ValueError("short frame")
-            image = np.frombuffer(raw, np.uint8).reshape(height, width, 3)
-            bgr = cv2.cvtColor(image, cv2.COLOR_RGB2BGR)
+            bgr = self._read_frame()
             with self.server.model_lock:
                 found = self.server.detector.detect(bgr)
             detections = [{"label": label, "score": float(score),
@@ -207,6 +251,7 @@ def main():
                         default=int(os.environ.get("DIY_INFERENCE_PORT", "8090")))
     parser.add_argument("--token", default="")
     parser.add_argument("--token-file", default="")
+    parser.add_argument("--face-models", default=os.environ.get("DIY_INFERENCE_FACE_MODELS", ""))
     args = parser.parse_args()
     if not args.model:
         parser.error("--model or DIY_INFERENCE_MODEL is required")
@@ -225,6 +270,8 @@ def main():
     server.model_lock = threading.Lock()
     server.model = args.model
     server.device = server.detector.session.get_providers()[0]
+    server.face = face_mod.FaceService(args.face_models or face_mod.default_model_dir())
+    server.lpr = lpr_mod.LprService()
     server.token = token
     server.bind_host = args.bind
     server.bind_port = args.port

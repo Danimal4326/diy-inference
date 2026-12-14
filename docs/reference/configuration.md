@@ -4,6 +4,9 @@
 | --- | --- | --- |
 | `DIY_INFERENCE_MODEL` | required | ONNX or RKNN detector path |
 | `DIY_INFERENCE_DEVICE` | empty | `rknn` selects the Rockchip NPU |
+| `DIY_INFERENCE_FACE_MODELS` | `<model library>/face` | Face model directory |
+| `DIY_INFERENCE_LPR_DETECTOR_MODEL` | fast-alpr default | Plate detector model name |
+| `DIY_INFERENCE_LPR_OCR_MODEL` | fast-alpr default | Plate OCR model name |
 | `DIY_INFERENCE_ACCEL` | empty | `openvino` selects the OpenVINO session wrapper |
 | `DIY_INFERENCE_THREADS` | up to 8, or CPU count | Re-ID Torch worker thread cap |
 | `DIY_INFERENCE_BIND` | `127.0.0.1` | Listen address; non-loopback requires a token |
@@ -22,6 +25,13 @@ the model, the loaded provider and whether the converter child is running.
 `POST /infer` accepts a raw `rgb24` frame with `X-Frame-Width`,
 `X-Frame-Height` and `X-Frame-Format: rgb24`, and returns
 `{ "detections": [{ "label", "score", "box": [x1,y1,x2,y2] }] }`.
+
+`POST /faces` accepts the same frame headers and returns faces with `box`,
+`score`, `landmarks`, `sharpness` and a 128-float `embedding`.
+`POST /face-embed` returns only `{ "embedding": [...] }` for a face crop.
+`POST /lpr` returns `{ "plates": [{ "text", "confidence", "box" }] }`.
+All three require the same bearer token as `/infer` and return 503 when their
+optional model is not installed.
 
 See the [install contract](install-contract.md) for the service paths, client
 modes and uninstall rules.

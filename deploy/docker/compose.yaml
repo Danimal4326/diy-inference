@@ -21,6 +21,7 @@ services:
       DIY_INFERENCE_PORT: 8090
       DIY_INFERENCE_STATE_DIR: /state
       DIY_INFERENCE_MODEL_LIBRARY: /state/models
+      DIY_INFERENCE_FACE_MODELS: ${DIY_INFERENCE_FACE_MODELS:-/state/models/face}
       DIY_INFERENCE_CONVERT_JOBS: /state/convert-jobs
       DIY_INFERENCE_TOKEN_FILE: /state/token
       DIY_INFERENCE_CONVERT_PYTHON: /export-venv/bin/python

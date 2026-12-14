@@ -12,6 +12,7 @@ STATE=${DIY_INFERENCE_STATE_DIR:-/var/lib/diy-inference}
 BIND=${DIY_INFERENCE_BIND:-127.0.0.1}
 PORT=${DIY_INFERENCE_PORT:-8090}
 MODEL=${DIY_INFERENCE_MODEL:-}
+FACE_MODELS=${DIY_INFERENCE_FACE_SOURCE:-}
 TOKEN=${DIY_INFERENCE_TOKEN:-}
 DEVICE=${DIY_INFERENCE_DEVICE:-}
 NO_START=0
@@ -19,8 +20,8 @@ SKIP_CONVERTER=0
 
 usage() {
     cat <<EOF
-usage: install.sh --model PATH [--bind ADDR] [--port PORT] [--token VALUE]
-                  [--device NAME] [--no-start] [--skip-converter]
+usage: install.sh --model PATH [--face-models DIR] [--bind ADDR] [--port PORT]
+                  [--token VALUE] [--device NAME] [--no-start] [--skip-converter]
 
 A non-loopback bind gets a generated token when --token is omitted. The token
 is written to $CONF/token mode 0600.
@@ -30,6 +31,7 @@ EOF
 while [ $# -gt 0 ]; do
     case "$1" in
         --model) MODEL=$2; shift 2 ;;
+        --face-models) FACE_MODELS=$2; shift 2 ;;
         --bind) BIND=$2; shift 2 ;;
         --port) PORT=$2; shift 2 ;;
         --token) TOKEN=$2; shift 2 ;;
@@ -67,6 +69,14 @@ case "$MODEL" in
         ;;
 esac
 MODEL=$DEST
+if [ -n "$FACE_MODELS" ]; then
+    [ -d "$FACE_MODELS" ] || { echo "install: face models dir not found: $FACE_MODELS" >&2; exit 2; }
+    install -d -m 0700 "$STATE/models/face"
+    for name in face_detection_yunet_2023mar.onnx face_recognition_sface_2021dec.onnx; do
+        [ -f "$FACE_MODELS/$name" ] || { echo "install: missing $FACE_MODELS/$name" >&2; exit 2; }
+        cp -L "$FACE_MODELS/$name" "$STATE/models/face/$name"
+    done
+fi
 
 umask 077
 TOKEN_REQUIRED=0
