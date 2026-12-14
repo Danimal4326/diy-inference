@@ -111,6 +111,20 @@ class _Handler(BaseHTTPRequestHandler):
                 return
             self._json(200, webui.activity(self.server))
             return
+        if path == "/lpr/meta":
+            if not self._authorized():
+                self._json(401, {"error": "unauthorized"})
+                return
+            service = getattr(self.server, "lpr", None)
+            if service is None or not service.available():
+                self._json(503, {"error": "lpr model is not configured"})
+                return
+            try:
+                self._json(200, service.meta())
+            except Exception as e:  # noqa: BLE001
+                log.warning("LPR metadata failed: %s", e)
+                self._json(503, {"error": str(e)})
+            return
         if path not in ("/health", "/"):
             self._json(404, {"error": "not found"})
             return
@@ -134,7 +148,7 @@ class _Handler(BaseHTTPRequestHandler):
             code, answer = webui.control(self.server, body)
             self._json(code, answer)
             return
-        if path in ("/faces", "/face-embed", "/lpr"):
+        if path in ("/faces", "/face-embed", "/lpr", "/lpr-fusion"):
             if not self._authorized():
                 self._json(401, {"error": "unauthorized"})
                 return
@@ -143,13 +157,14 @@ class _Handler(BaseHTTPRequestHandler):
             except Exception as e:  # noqa: BLE001
                 self._json(400, {"error": str(e)})
                 return
-            if path == "/lpr":
+            if path in ("/lpr", "/lpr-fusion"):
                 service = getattr(self.server, "lpr", None)
                 if service is None or not service.available():
                     self._json(503, {"error": "lpr model is not configured"})
                     return
                 try:
-                    plates = service.read(bgr)
+                    plates = (service.fusion_read(bgr) if path == "/lpr-fusion"
+                              else service.read(bgr))
                 except Exception as e:  # noqa: BLE001
                     log.warning("LPR request failed: %s", e)
                     self._json(503, {"error": str(e)})

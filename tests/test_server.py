@@ -37,6 +37,13 @@ class FakeLpr:
         return [{"text": "ABC123", "confidence": 0.9, "detection_confidence": 0.9,
                  "ocr_confidence": 0.95, "box": [1, 2, 3, 4]}]
 
+    def meta(self):
+        return {"alphabet": ["A"], "pad": "_", "regions": ["Germany"]}
+
+    def fusion_read(self, image):
+        return [{"detection_confidence": 0.9, "box": [1, 2, 3, 4],
+                 "slots": [[0.9, 0.1]], "region": [1.0]}]
+
 
 class _Response:
     def __init__(self, body):
@@ -178,6 +185,12 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(len(post("/face-embed")["embedding"]), 128)
         plates = post("/lpr")
         self.assertEqual(plates["plates"][0]["text"], "ABC123")
+        fusion = post("/lpr-fusion")
+        self.assertEqual(len(fusion["plates"][0]["slots"]), 1)
+        req = request.Request(self.url + "/lpr/meta",
+                              headers={"Authorization": "Bearer secret"})
+        with request.urlopen(req, timeout=2) as resp:
+            self.assertEqual(json.loads(resp.read())["pad"], "_")
 
     def test_console_and_status(self):
         with __import__("urllib.request", fromlist=["urlopen"]).urlopen(
