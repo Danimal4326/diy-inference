@@ -1,11 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Report shape and environment prefixes for the orchestrator agent."""
+import json
 import os
+import tempfile
 import types
 import unittest
 from unittest import mock
 
-from diy_inference import orchestrator, stats
+from diy_inference import model_selection, orchestrator, stats
 
 
 class PayloadTest(unittest.TestCase):
@@ -31,8 +33,121 @@ class PayloadTest(unittest.TestCase):
         with mock.patch.dict(os.environ, {"DIYINFERENCE_ORCHESTRATOR_CONTROL_KEY": "diyo_x"}, clear=True):
             body = orchestrator.payload(self.server)
         self.assertIn("inference.restart", body["capabilities"])
+        self.assertIn("settings.get", body["capabilities"])
+        self.assertIn("settings.set", body["capabilities"])
+        self.assertIn("settings.restart", body["capabilities"])
         self.assertEqual("inference.reboot" in body["capabilities"],
                          orchestrator.webui.reboot_supported())
+
+    def test_settings_snapshot_lists_detector_and_face_choices(self):
+        with tempfile.TemporaryDirectory() as d:
+            models = os.path.join(d, "models")
+            face = os.path.join(models, "face")
+            os.makedirs(face)
+            detector = os.path.join(models, "yolov8n-640.rknn")
+            open(detector, "wb").close()
+            for name in (orchestrator.face_mod.YUNET_FILE, orchestrator.face_mod.SFACE_FILE):
+                open(os.path.join(face, name), "wb").close()
+            server = types.SimpleNamespace(
+                state_dir=d, model=detector, face=types.SimpleNamespace(model_dir=face),
+                converter=None, device="RKNN", stats=stats.Stats())
+            env = {"DIY_INFERENCE_MODEL_LIBRARY": models}
+            with mock.patch.dict(os.environ, env, clear=True):
+                snap = orchestrator._settings_snapshot(server)
+            fields = {f["key"]: f for f in snap["modules"][0]["settings"]}
+            self.assertIn(detector, fields["DIY_INFERENCE_MODEL"]["choices"])
+            self.assertIn(face, fields["DIY_INFERENCE_FACE_MODELS"]["choices"])
+            self.assertEqual(snap["target"]["kind"], "state")
+
+    def test_settings_set_persists_and_validates(self):
+        with tempfile.TemporaryDirectory() as d:
+            models = os.path.join(d, "models")
+            face = os.path.join(models, "face")
+            os.makedirs(face)
+            detector = os.path.join(models, "yolov8n-640.rknn")
+            open(detector, "wb").close()
+            for name in (orchestrator.face_mod.YUNET_FILE, orchestrator.face_mod.SFACE_FILE):
+                open(os.path.join(face, name), "wb").close()
+            server = types.SimpleNamespace(
+                state_dir=d, model=detector, face=types.SimpleNamespace(model_dir=face),
+                converter=None, device="RKNN", stats=stats.Stats())
+            values = json.dumps({"DIY_INFERENCE_MODEL": detector,
+                                 "DIY_INFERENCE_FACE_MODELS": face,
+                                 "DIY_INFERENCE_LPR_OCR_MODEL": ""})
+            result, error, restart = orchestrator._settings_set(
+                server, {"values": values, "restart": True})
+            self.assertEqual(error, "")
+            self.assertTrue(restart)
+            self.assertEqual(result["changed"], ["DIY_INFERENCE_MODEL", "DIY_INFERENCE_FACE_MODELS"])
+            self.assertEqual(model_selection.load(d)["DIY_INFERENCE_MODEL"], detector)
+            result, error, _ = orchestrator._settings_set(
+                server, {"values": json.dumps({"DIY_INFERENCE_MODEL": "/missing.rknn"})})
+            self.assertIsNone(result)
+            self.assertIn("existing detector file", error)
+            result, error, _ = orchestrator._settings_set(
+                server, {"values": json.dumps({"NOT_A_SETTING": "x"})})
+            self.assertIsNone(result)
+            self.assertIn("unknown setting", error)
+
+    def test_non_detector_library_models_are_not_detector_choices(self):
+        with tempfile.TemporaryDirectory() as d:
+            models = os.path.join(d, "models")
+            face = os.path.join(models, "face")
+            other = os.path.join(models, "gfpgan")
+            os.makedirs(face)
+            os.makedirs(other)
+            detector = os.path.join(models, "detector.rknn")
+            open(detector, "wb").close()
+            bad = os.path.join(other, "gfpgan_1.3.onnx")
+            open(bad, "wb").close()
+            with open(os.path.join(other, "model.json"), "w", encoding="utf-8") as f:
+                json.dump({"kind": "gfpgan", "entry": "gfpgan_1.3.onnx"}, f)
+            server = types.SimpleNamespace(
+                state_dir=d, model=detector, face=types.SimpleNamespace(model_dir=face),
+                converter=None, device="RKNN", stats=stats.Stats())
+            with mock.patch.dict(os.environ, {"DIY_INFERENCE_MODEL_LIBRARY": models}, clear=True):
+                fields = {f["key"]: f for f in orchestrator._settings_snapshot(server)["modules"][0]["settings"]}
+                self.assertIn(detector, fields["DIY_INFERENCE_MODEL"]["choices"])
+                self.assertNotIn(bad, fields["DIY_INFERENCE_MODEL"]["choices"])
+                result, error, _ = orchestrator._settings_set(
+                    server, {"values": json.dumps({"DIY_INFERENCE_MODEL": bad})})
+                self.assertIsNone(result)
+                self.assertIn("installed COCO detector", error)
+
+    def test_lpr_choices_come_from_installed_caches(self):
+        with tempfile.TemporaryDirectory() as d, tempfile.TemporaryDirectory() as home:
+            models = os.path.join(d, "models")
+            os.makedirs(models)
+            os.makedirs(os.path.join(home, ".cache", "fast-plate-ocr", "cct-s-v2-global-model"))
+            os.makedirs(os.path.join(home, ".cache", "open-image-models",
+                                    "yolo-v9-t-384-license-plate-end2end"))
+            detector = os.path.join(models, "detector.rknn")
+            open(detector, "wb").close()
+            server = types.SimpleNamespace(
+                state_dir=d, model=detector, face=types.SimpleNamespace(model_dir=models),
+                converter=None, device="RKNN", stats=stats.Stats())
+            env = {"HOME": home, "DIY_INFERENCE_MODEL_LIBRARY": models}
+            with mock.patch.dict(os.environ, env, clear=True):
+                fields = {f["key"]: f for f in orchestrator._settings_snapshot(server)["modules"][0]["settings"]}
+                self.assertIn("cct-s-v2-global-model",
+                              fields["DIY_INFERENCE_LPR_OCR_MODEL"]["choices"])
+                self.assertIn("yolo-v9-t-384-license-plate-end2end",
+                              fields["DIY_INFERENCE_LPR_DETECTOR_MODEL"]["choices"])
+                result, error, _ = orchestrator._settings_set(server, {"values": json.dumps({
+                    "DIY_INFERENCE_LPR_OCR_MODEL": "cct-s-v2-global-model"})})
+                self.assertEqual(error, "")
+                self.assertEqual(result["changed"], ["DIY_INFERENCE_LPR_OCR_MODEL"])
+                result, error, _ = orchestrator._settings_set(server, {"values": json.dumps({
+                    "DIY_INFERENCE_LPR_OCR_MODEL": "not-installed"})})
+                self.assertIsNone(result)
+                self.assertIn("installed fast-alpr", error)
+
+    def test_model_selection_applies_at_startup(self):
+        with tempfile.TemporaryDirectory() as d:
+            model_selection.save(d, {"DIY_INFERENCE_MODEL": "/models/selected.rknn"})
+            with mock.patch.dict(os.environ, {}, clear=True):
+                model_selection.apply(d)
+                self.assertEqual(os.environ["DIY_INFERENCE_MODEL"], "/models/selected.rknn")
 
     def test_config_requires_both_endpoint_and_key(self):
         with mock.patch.dict(os.environ, {

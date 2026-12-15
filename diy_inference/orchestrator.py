@@ -3,6 +3,7 @@
 import json
 import logging
 import os
+import re
 import socket
 import subprocess
 import threading
@@ -10,7 +11,7 @@ import ipaddress
 from datetime import datetime, timezone
 from urllib import error, parse, request
 
-from . import __version__, stats, webui
+from . import __version__, face as face_mod, model_selection, stats, webui
 
 log = logging.getLogger("diy_inference.orchestrator")
 
@@ -18,7 +19,8 @@ SCHEMA = "diy.info/v1"
 KIND = "diy-inference"
 PREFIX = "DIYINFERENCE_ORCHESTRATOR_"
 LEGACY = "DIY_ORCHESTRATOR_"
-CAPABILITIES = ("inference.restart", "inference.reboot")
+CAPABILITIES = ("inference.restart", "inference.reboot", "settings.get",
+                "settings.set", "settings.restart")
 POLL_S = 5.0
 TIMEOUT = 10.0
 
@@ -174,9 +176,190 @@ def payload(server):
         "metrics": metrics,
         "states": states,
         "entities": entities,
-        "capabilities": (["inference.restart"] + (["inference.reboot"] if webui.reboot_supported() else []))
+        "capabilities": (["inference.restart", "settings.get", "settings.set",
+                          "settings.restart"] +
+                         (["inference.reboot"] if webui.reboot_supported() else []))
         if _control_key() else [],
     }
+
+
+def _library_dir(state_dir):
+    return os.path.abspath(os.path.expanduser(
+        os.environ.get("DIY_INFERENCE_MODEL_LIBRARY") or os.path.join(state_dir, "models")))
+
+
+def _dedupe(values):
+    out = []
+    for value in values:
+        if value and value not in out:
+            out.append(value)
+    return out
+
+
+def _library_kind(folder):
+    try:
+        with open(os.path.join(folder, "model.json"), encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return ""
+    return str(data.get("kind") or "") if isinstance(data, dict) else ""
+
+
+def _detector_choices(state_dir, current):
+    root = _library_dir(state_dir)
+    values = [current] if current else []
+    if os.path.isdir(root):
+        for name in sorted(os.listdir(root)):
+            full = os.path.join(root, name)
+            if os.path.isfile(full) and name.lower().endswith((".rknn", ".onnx")) and \
+                    not name.endswith(".rknn19.onnx"):
+                values.append(full)
+            elif os.path.isdir(full) and not name.startswith(".") and name != "face" and \
+                    _library_kind(full) == "coco-detector":
+                for model in sorted(os.listdir(full)):
+                    if model.lower().endswith((".rknn", ".onnx")) and \
+                            not model.endswith(".rknn19.onnx"):
+                        values.append(os.path.join(full, model))
+    return sorted(_dedupe(values))
+
+
+def _lpr_choices(role, current):
+    cache = "fast-plate-ocr" if role == "ocr" else "open-image-models"
+    values = [current] if current else []
+    root = os.path.join(os.path.expanduser("~"), ".cache", cache)
+    if os.path.isdir(root):
+        for name in sorted(os.listdir(root)):
+            if os.path.isdir(os.path.join(root, name)):
+                values.append(name)
+    values = sorted(_dedupe(values))
+    if "" not in values:
+        values = [""] + values
+    return values
+
+
+def _face_choices(state_dir, current):
+    root = _library_dir(state_dir)
+    values = [current] if current else []
+    if os.path.isdir(root):
+        for base, dirs, names in os.walk(root):
+            dirs[:] = sorted(d for d in dirs if not d.startswith("."))
+            if face_mod.YUNET_FILE in names and face_mod.SFACE_FILE in names:
+                values.append(base)
+    return sorted(_dedupe(values))
+
+
+def _current_model(server, key):
+    state_dir = getattr(server, "state_dir", "")
+    selected = model_selection.load(state_dir)
+    if key in selected:
+        return selected[key]
+    if key == "DIY_INFERENCE_MODEL":
+        return os.environ.get("DIY_INFERENCE_MODEL") or os.environ.get("DIYKEY_RAM_MODEL") or \
+            getattr(server, "model", "")
+    if key == "DIY_INFERENCE_FACE_MODELS":
+        return os.environ.get("DIY_INFERENCE_FACE_MODELS") or \
+            getattr(getattr(server, "face", None), "model_dir", "") or face_mod.default_model_dir()
+    return os.environ.get(key, "")
+
+
+def _model_field(key, label, kind, current, choices, help_text, placeholder=""):
+    return {
+        "key": key, "label": label, "kind": kind, "default": "",
+        "help": help_text, "choices": choices, "min": None, "max": None,
+        "secret": False, "advanced": False, "placeholder": placeholder, "unit": "",
+        "value": current, "set": bool(current), "from_file": bool(current),
+        "from_env": False,
+    }
+
+
+def _settings_snapshot(server):
+    state_dir = getattr(server, "state_dir", "")
+    detector = _current_model(server, "DIY_INFERENCE_MODEL")
+    faces = _current_model(server, "DIY_INFERENCE_FACE_MODELS")
+    lpr_detector = _current_model(server, "DIY_INFERENCE_LPR_DETECTOR_MODEL")
+    lpr_ocr = _current_model(server, "DIY_INFERENCE_LPR_OCR_MODEL")
+    fields = [
+        _model_field("DIY_INFERENCE_MODEL", "Object detector", "select", detector,
+                     _detector_choices(state_dir, detector),
+                     "Shared detector for key and port clients in remote or shared mode."),
+        _model_field("DIY_INFERENCE_FACE_MODELS", "Face models", "select", faces,
+                     _face_choices(state_dir, faces),
+                     "Folder with YuNet and SFace, shared through /faces and /face-embed."),
+        _model_field("DIY_INFERENCE_LPR_DETECTOR_MODEL", "Plate detector", "select",
+                     lpr_detector, _lpr_choices("detector", lpr_detector),
+                     "Installed fast-alpr detector model; blank uses its default."),
+        _model_field("DIY_INFERENCE_LPR_OCR_MODEL", "Plate OCR", "select", lpr_ocr,
+                     _lpr_choices("ocr", lpr_ocr),
+                     "Installed fast-alpr OCR model; blank uses its default."),
+    ]
+    selection = model_selection.load(state_dir)
+    pending = sorted(key for key, value in selection.items()
+                     if os.environ.get(key, "") != value)
+    target = {
+        "kind": "state", "instance": "inference", "env_file": model_selection.path(state_dir),
+        "env_writable": os.access(state_dir, os.W_OK) if os.path.isdir(state_dir) else False,
+        "restart": "systemctl restart diy-inference",
+        "note": "Model choices are stored in the state directory and applied on restart.",
+        "error": "", "pending": len(pending), "pending_keys": pending,
+    }
+    return {
+        "modules": [{
+            "id": "models", "name": "Models",
+            "what": "Shared detector, face and LPR models used by key and port clients.",
+            "code": "model_selection.py", "runs": "diy-inference",
+            "needs": "installed model files", "build_note": "",
+            "on": True, "ready": True, "enable": {"control": "none"}, "settings": fields,
+        }],
+        "system": [], "target": target, "pending": len(pending), "pending_keys": pending,
+    }
+
+
+def _settings_set(server, params):
+    raw = params.get("values")
+    if isinstance(raw, str):
+        try:
+            values = json.loads(raw)
+        except ValueError:
+            return None, "values must be a JSON object", False
+    elif isinstance(raw, dict):
+        values = raw
+    else:
+        return None, "values must be a JSON object", False
+    if not isinstance(values, dict):
+        return None, "values must be a JSON object", False
+    unknown = sorted(set(values) - set(model_selection.SETTINGS))
+    if unknown:
+        return None, "unknown setting: " + ", ".join(unknown), False
+    normalized = {}
+    for key, raw_value in values.items():
+        value = str(raw_value or "").strip()
+        if key == "DIY_INFERENCE_MODEL":
+            allowed = _detector_choices(getattr(server, "state_dir", ""),
+                                        getattr(server, "model", ""))
+            if not value or not os.path.isfile(value):
+                return None, f"{key} must name an existing detector file", False
+            if value not in allowed:
+                return None, f"{key} must be an installed COCO detector model", False
+        elif key == "DIY_INFERENCE_FACE_MODELS":
+            missing = [name for name in (face_mod.YUNET_FILE, face_mod.SFACE_FILE)
+                       if not os.path.isfile(os.path.join(value, name))]
+            if not value or not os.path.isdir(value) or missing:
+                return None, f"{key} must be a folder with YuNet and SFace", False
+        elif key in ("DIY_INFERENCE_LPR_DETECTOR_MODEL", "DIY_INFERENCE_LPR_OCR_MODEL"):
+            role = "detector" if "DETECTOR" in key else "ocr"
+            current = _current_model(server, key)
+            if value and value not in _lpr_choices(role, current):
+                return None, f"{key} must be an installed fast-alpr model", False
+        elif value and not re.fullmatch(r"[A-Za-z0-9_.:/@+=-]+", value):
+            return None, f"{key} contains unsupported characters", False
+        normalized[key] = value
+    try:
+        changed, _ = model_selection.save(getattr(server, "state_dir", ""), normalized)
+    except (OSError, ValueError) as e:
+        return None, f"cannot save model selection: {e}", False
+    restart = bool(params.get("restart"))
+    return {"changed": changed, "restart_requested": bool(restart and changed),
+            "settings": _settings_snapshot(server)}, "", bool(restart and changed)
 
 
 def _control_key():
@@ -285,7 +468,8 @@ class Agent:
             return
 
         action = str(command.get("action") or "")
-        if action in ("inference.restart", "inference.reboot") and self.seen_error:
+        if action in ("inference.restart", "inference.reboot", "settings.get",
+                      "settings.set", "settings.restart") and self.seen_error:
             self._post_result(url, key, cid, "failed", {},
                               f"state_unreadable: {self.seen_error}")
             return
@@ -306,6 +490,14 @@ class Agent:
             else:
                 result = {"rebooting": True}
                 run_reboot = True
+        elif action == "settings.get":
+            result = {"settings": _settings_snapshot(self.server)}
+        elif action == "settings.restart":
+            result = {"restart_requested": True}
+            delay_exit = True
+        elif action == "settings.set":
+            result, error_text, delay_exit = _settings_set(self.server, params)
+            result = result or {}
         else:
             error_text = f"unsupported_action: {action}"
 

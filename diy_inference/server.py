@@ -15,7 +15,8 @@ import cv2
 import numpy as np
 
 from .detector import Detector
-from . import __version__, config, face as face_mod, lpr as lpr_mod, orchestrator, stats as stats_mod, webui
+from . import (__version__, config, face as face_mod, lpr as lpr_mod,
+               model_selection, orchestrator, stats as stats_mod, webui)
 
 log = logging.getLogger("diy_inference")
 MAX_FRAME = 64 << 20
@@ -258,6 +259,7 @@ def _loopback(bind):
 
 
 def main():
+    model_selection.apply(config.state_dir_path())
     parser = argparse.ArgumentParser(prog="diy-inference")
     parser.add_argument("--model", default=os.environ.get("DIY_INFERENCE_MODEL")
                         or os.environ.get("DIYKEY_RAM_MODEL", ""))
