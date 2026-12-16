@@ -3,6 +3,7 @@
 import json
 import logging
 import os
+import random
 import re
 import socket
 import subprocess
@@ -23,6 +24,8 @@ CAPABILITIES = ("inference.restart", "inference.reboot", "settings.get",
                 "settings.set", "settings.restart")
 POLL_S = 5.0
 TIMEOUT = 10.0
+DEFAULT_COMMAND_WAIT = 25
+MAX_COMMAND_WAIT = 25
 
 
 def _warned():
@@ -38,6 +41,24 @@ def _env(name):
         log.warning("DIY_ORCHESTRATOR_* is deprecated; use DIYINFERENCE_ORCHESTRATOR_*")
         _warned.done = True
     return value
+
+
+def _command_wait_seconds(raw=None):
+    if raw is None or str(raw).strip() == "":
+        if raw is None:
+            raw = _env("COMMAND_WAIT")
+    if raw is None or str(raw).strip() == "":
+        return DEFAULT_COMMAND_WAIT
+    text = str(raw).strip()
+    if text.endswith("s"):
+        text = text[:-1]
+    try:
+        seconds = int(text)
+    except (TypeError, ValueError) as e:
+        raise ValueError("DIYINFERENCE_ORCHESTRATOR_COMMAND_WAIT must be an integer from 1 to 25 seconds") from e
+    if seconds < 1 or seconds > MAX_COMMAND_WAIT:
+        raise ValueError(f"DIYINFERENCE_ORCHESTRATOR_COMMAND_WAIT must be from 1 to {MAX_COMMAND_WAIT} seconds")
+    return seconds
 
 
 def config():
@@ -77,6 +98,7 @@ def config():
         "interval": interval,
         "ca": (_env("CA") or "").strip(),
         "allow_http": allow_http,
+        "command_wait": _command_wait_seconds(),
     }
 
 
@@ -102,17 +124,17 @@ class _NoRedirect(request.HTTPRedirectHandler):
         return None
 
 
-def _request(req, cfg):
+def _request(req, cfg, timeout=None):
     context = None
     if cfg.get("ca"):
         import ssl
         context = ssl.create_default_context(cafile=cfg["ca"])
     opener = request.build_opener(_NoRedirect(), request.HTTPSHandler(context=context))
-    with opener.open(req, timeout=TIMEOUT) as resp:
+    with opener.open(req, timeout=TIMEOUT if timeout is None else timeout) as resp:
         return resp.status, resp.read(1 << 20)
 
 
-def _json_request(url, cfg, method="GET", body=None, key=None):
+def _json_request(url, cfg, method="GET", body=None, key=None, timeout=None):
     data = None if body is None else json.dumps(body, separators=(",", ":")).encode()
     headers = {"Accept": "application/json"}
     if data is not None:
@@ -121,7 +143,7 @@ def _json_request(url, cfg, method="GET", body=None, key=None):
         headers["Authorization"] = "Bearer " + key
     req = request.Request(url, data=data, headers=headers, method=method)
     try:
-        return _request(req, cfg)
+        return _request(req, cfg, timeout=timeout)
     except error.HTTPError as e:
         text = e.read().decode("utf-8", "replace")[:300]
         raise RuntimeError(f"HTTP {e.code}: {text}") from e
@@ -462,22 +484,31 @@ class Agent:
             return
         try:
             url = commands_url(self.cfg)
+            wait_seconds = _command_wait_seconds(self.cfg.get("command_wait"))
         except ValueError as e:
             log.warning("control disabled: %s", e)
             return
+        poll_url = url + ("&" if "?" in url else "?") + f"wait={wait_seconds}s"
+        poll_timeout = max(TIMEOUT, wait_seconds + 5)
+        backoff = POLL_S
         while not self.stop.is_set():
             try:
-                status, body = _json_request(url, self.cfg, key=key)
-                if status == 204 or not body.strip():
-                    pass
-                else:
-                    answer = json.loads(body)
-                    command = answer.get("command") if isinstance(answer, dict) and "command" in answer else answer
-                    if isinstance(command, dict) and command.get("id"):
-                        self._handle(command, url, key)
+                status, body = _json_request(poll_url, self.cfg, key=key, timeout=poll_timeout)
             except Exception as e:  # noqa: BLE001
                 log.warning("control poll failed: %s", e)
-            self.stop.wait(POLL_S)
+                self.stop.wait(max(1.0, backoff * random.uniform(0.8, 1.2)))
+                backoff = min(backoff * 2, 60.0)
+                continue
+            backoff = POLL_S
+            if status == 204 or not body.strip():
+                continue
+            try:
+                answer = json.loads(body)
+                command = answer.get("command") if isinstance(answer, dict) and "command" in answer else answer
+                if isinstance(command, dict) and command.get("id"):
+                    self._handle(command, url, key)
+            except Exception as e:  # noqa: BLE001
+                log.warning("control command failed: %s", e)
 
     def _post_result(self, url, key, cid, status, result, error_text):
         result_url = url.rstrip("/") + "/" + parse.quote(cid, safe="") + "/result"

@@ -13,6 +13,7 @@ Set these variables in the service environment:
 | `DIYINFERENCE_ORCHESTRATOR_KEY` | Report key with `report:write` |
 | `DIYINFERENCE_ORCHESTRATOR_CONTROL_KEY` | Control key; enables the actions below |
 | `DIYINFERENCE_ORCHESTRATOR_INTERVAL` | Report period in seconds, default 30 |
+| `DIYINFERENCE_ORCHESTRATOR_COMMAND_WAIT` | Command long-poll wait in seconds, 1 to 25, default 25 |
 | `DIYINFERENCE_ORCHESTRATOR_CA` | PEM CA bundle for a private orchestrator certificate |
 | `DIYINFERENCE_ORCHESTRATOR_ALLOW_HTTP` | Set to 1 for a plain-HTTP test endpoint |
 | `DIYINFERENCE_ORCHESTRATOR_COMMANDS_ENDPOINT` | Override the derived commands URL |

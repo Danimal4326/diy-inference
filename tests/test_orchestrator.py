@@ -186,6 +186,53 @@ class PayloadTest(unittest.TestCase):
             cfg = orchestrator.config()
         self.assertEqual(cfg["key"], "diyo_report")
 
+    def test_command_wait_config(self):
+        env = {
+            "DIYINFERENCE_ORCHESTRATOR_ENDPOINT": "https://orch.example/api/v1/report",
+            "DIYINFERENCE_ORCHESTRATOR_KEY": "diyo_report",
+            "DIYINFERENCE_ORCHESTRATOR_COMMAND_WAIT": "10s",
+        }
+        with mock.patch.dict(os.environ, env, clear=True):
+            cfg = orchestrator.config()
+        self.assertEqual(cfg["command_wait"], 10)
+        with mock.patch.dict(os.environ, {**env, "DIYINFERENCE_ORCHESTRATOR_COMMAND_WAIT": "30"},
+                             clear=True):
+            with self.assertRaises(ValueError):
+                orchestrator.config()
+
+    def test_control_loop_uses_long_poll_without_sleeping_on_204(self):
+        with tempfile.TemporaryDirectory() as d:
+            agent = orchestrator.Agent(types.SimpleNamespace(state_dir=d))
+            agent.cfg = {
+                "endpoint": "https://o/api/v1/report", "key": "diyo_r",
+                "control_key": "diyo_c", "interval": 30, "ca": "",
+                "allow_http": False, "command_wait": 10,
+            }
+
+            class Stop:
+                def __init__(self):
+                    self.calls = 0
+
+                def is_set(self):
+                    self.calls += 1
+                    return self.calls > 1
+
+                def wait(self, seconds):
+                    raise AssertionError(f"unexpected wait {seconds}")
+
+            agent.stop = Stop()
+            seen = {}
+
+            def fake(url, cfg, **kwargs):
+                seen["url"] = url
+                seen["timeout"] = kwargs.get("timeout")
+                return 204, b""
+
+            with mock.patch.object(orchestrator, "_json_request", side_effect=fake):
+                agent._control_loop()
+        self.assertIn("wait=10s", seen["url"])
+        self.assertGreaterEqual(seen["timeout"], 15)
+
 
 if __name__ == "__main__":
     unittest.main()
