@@ -11,6 +11,7 @@
 | `DIY_INFERENCE_THREADS` | up to 8, or CPU count | Re-ID Torch worker thread cap |
 | `DIY_INFERENCE_BIND` | `127.0.0.1` | Listen address; non-loopback requires a token |
 | `DIY_INFERENCE_PORT` | `8090` | Listen port |
+| `DIY_INFERENCE_ADVERTISE_URL` | derived from bind and port | Base URL advertised to the orchestrator for host selection |
 | `DIY_INFERENCE_TOKEN` | empty | Bearer token for `/infer` |
 | `DIY_INFERENCE_TOKEN_FILE` | empty | Read the token from this file when no value is set |
 | `DIY_INFERENCE_STATE_DIR` | XDG state | State root |

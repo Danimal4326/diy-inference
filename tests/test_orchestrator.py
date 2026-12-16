@@ -17,6 +17,8 @@ class PayloadTest(unittest.TestCase):
             device="CPUExecutionProvider",
             converter=None,
             state_dir="/tmp",
+            bind_host="127.0.0.1",
+            bind_port=8092,
             stats=stats.Stats(),
         )
 
@@ -26,8 +28,27 @@ class PayloadTest(unittest.TestCase):
         self.assertEqual(body["schema"], "diy.info/v1")
         self.assertEqual(body["kind"], "diy-inference")
         self.assertEqual(body["instance"]["health"], "ok")
+        self.assertEqual(body["instance"]["address"], "http://127.0.0.1:8092")
+        states = {s["key"]: s for s in body["states"]}
+        self.assertEqual(states["face"]["value"], "unavailable")
+        self.assertEqual(states["lpr"]["value"], "unavailable")
+        with mock.patch.dict(os.environ, {"DIY_INFERENCE_ADVERTISE_URL": "https://infer.example/"}, clear=True):
+            body = orchestrator.payload(self.server)
+        self.assertEqual(body["instance"]["address"], "https://infer.example")
         self.assertIn("inference.requests", {m["key"] for m in body["metrics"]})
         self.assertEqual(body["capabilities"], [])
+
+    def test_payload_reports_face_and_lpr_availability(self):
+        class Service:
+            def available(self):
+                return True
+        self.server.face = Service()
+        self.server.lpr = Service()
+        with mock.patch.dict(os.environ, {}, clear=True):
+            body = orchestrator.payload(self.server)
+        states = {s["key"]: s for s in body["states"]}
+        self.assertEqual(states["face"]["value"], "ready")
+        self.assertEqual(states["lpr"]["value"], "ready")
 
     def test_control_key_advertises_actions(self):
         with mock.patch.dict(os.environ, {"DIYINFERENCE_ORCHESTRATOR_CONTROL_KEY": "diyo_x"}, clear=True):

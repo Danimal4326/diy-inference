@@ -127,6 +127,26 @@ def _json_request(url, cfg, method="GET", body=None, key=None):
         raise RuntimeError(f"HTTP {e.code}: {text}") from e
 
 
+def _advertise_url(server):
+    configured = (os.environ.get("DIY_INFERENCE_ADVERTISE_URL") or "").strip().rstrip("/")
+    if configured:
+        return configured
+    port = getattr(server, "bind_port", None)
+    if not port:
+        return ""
+    host = str(getattr(server, "bind_host", "") or "").strip()
+    if host in ("", "0.0.0.0", "::"):
+        try:
+            host = socket.gethostbyname(socket.gethostname())
+        except OSError:
+            host = ""
+        if not host or host.startswith("127."):
+            host = "127.0.0.1"
+    if ":" in host and not host.startswith("["):
+        host = "[" + host + "]"
+    return f"http://{host}:{port}"
+
+
 def payload(server):
     now = datetime.now(timezone.utc)
     inf = server.stats.snapshot()
@@ -145,11 +165,19 @@ def payload(server):
     if host.get("disk_total_bytes"):
         metrics.append({"key": "storage.used_bytes", "label": "Storage used", "unit": "bytes", "value": int(host.get("disk_used_bytes", 0))})
         metrics.append({"key": "storage.total_bytes", "label": "Storage total", "unit": "bytes", "value": int(host["disk_total_bytes"])})
+    face_service = getattr(server, "face", None)
+    lpr_service = getattr(server, "lpr", None)
+    face_ready = bool(face_service and face_service.available())
+    lpr_ready = bool(lpr_service and lpr_service.available())
     states = [
         {"key": "converter", "label": "Converter", "value": "running" if server.converter is not None else "off",
          "severity": "ok" if server.converter is not None else "info"},
         {"key": "device", "label": "Device", "value": server.device, "severity": "info"},
         {"key": "model", "label": "Model", "value": os.path.basename(server.model), "severity": "info"},
+        {"key": "face", "label": "Face models", "value": "ready" if face_ready else "unavailable",
+         "severity": "ok" if face_ready else "warn"},
+        {"key": "lpr", "label": "Plate models", "value": "ready" if lpr_ready else "unavailable",
+         "severity": "ok" if lpr_ready else "warn"},
     ]
     entities = [{
         "id": "converter",
@@ -170,6 +198,7 @@ def payload(server):
             "name": "diy-inference",
             "model": os.path.basename(server.model),
             "version": __version__,
+            "address": _advertise_url(server),
             "uptime_seconds": inf["uptime_s"],
             "health": "ok" if inf["errors"] == 0 else "degraded",
         },

@@ -114,6 +114,7 @@ Open the local console at `http://127.0.0.1:8090/`; the guide is
 | `DIY_INFERENCE_DEVICE` | empty | `rknn` for the Rockchip NPU |
 | `DIY_INFERENCE_BIND` | `127.0.0.1` | Listen address; non-loopback needs a token |
 | `DIY_INFERENCE_PORT` | `8090` | Listen port |
+| `DIY_INFERENCE_ADVERTISE_URL` | derived from bind and port | Base URL advertised to the orchestrator for host selection |
 | `DIY_INFERENCE_TOKEN` | empty | Bearer token for remote clients |
 | `DIY_INFERENCE_TOKEN_FILE` | empty | Read the token from this file when no value is set |
 | `DIY_INFERENCE_STATE_DIR` | XDG state | State, jobs and model library root |
