@@ -19,6 +19,7 @@
   <nav class="wrap tabs">
     <a href="#overview" data-view="overview" aria-current="page">Overview</a>
     <a href="#activity" data-view="activity">Activity</a>
+    <a href="#models" data-view="models">Models</a>
     <a href="#system" data-view="system">System</a>
   </nav>
 </header>
@@ -32,18 +33,35 @@
     </div>
   </section>
   <section id="view-activity" hidden>
-    <div class="head"><h1>Activity</h1><span class="muted">Last 50 inference requests</span></div>
+    <div class="head"><h1>Activity</h1><span class="muted" id="activity-count">Recent requests</span></div>
     <section class="panel"><ul class="feed" id="activity"></ul></section>
+  </section>
+  <section id="view-models" hidden>
+    <div class="head"><h1>Models</h1><span class="muted">loaded backends and conversion status</span></div>
+    <div class="cards" id="backends"></div>
+    <p class="note" id="backend-note"></p>
+    <section class="panel">
+      <div class="panel-head"><h2>Converter</h2><span class="pill idle" id="converter-state">loading</span></div>
+      <p class="note" id="converter-reason"></p>
+      <div class="actions">
+        <label class="muted" for="exporter">Start conversion</label>
+        <select id="exporter" disabled><option value="">Loading...</option></select>
+        <button class="btn" id="start-job" type="button" disabled>Start</button>
+      </div>
+      <p class="result" id="convert-result" aria-live="polite"></p>
+      <div class="panel-head sub"><h2>Recent jobs</h2><span class="muted" id="jobs-count"></span></div>
+      <ul class="jobs" id="jobs"></ul>
+    </section>
   </section>
   <section id="view-system" hidden>
     <div class="head"><h1>System</h1></div>
     <div class="cards" id="system"></div>
     <section class="panel">
       <div class="panel-head"><h2>Controls</h2><span class="muted">CSRF protected</span></div>
-      <p class="note">Restart exits the process; systemd, launchd or Compose starts it again. Reboot asks the host to restart and needs confirmation.</p>
+      <p class="note">Restart and Reboot ask for confirmation. Restart exits the process; systemd, launchd or Compose starts it again. Reboot asks the host to restart.</p>
       <div class="actions">
-        <button class="btn" id="restart" type="button">Restart service</button>
-        <button class="btn danger" id="reboot" type="button">Reboot host</button>
+        <button class="btn" id="restart" type="button" disabled>Restart service</button>
+        <button class="btn danger" id="reboot" type="button" disabled>Reboot host</button>
       </div>
       <p class="result" id="result" aria-live="polite"></p>
     </section>

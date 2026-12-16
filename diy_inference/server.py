@@ -15,7 +15,7 @@ import cv2
 import numpy as np
 
 from .detector import Detector
-from . import (__version__, config, face as face_mod, lpr as lpr_mod,
+from . import (__version__, config, converter as converter_mod, face as face_mod, lpr as lpr_mod,
                model_selection, orchestrator, stats as stats_mod, webui)
 
 log = logging.getLogger("diy_inference")
@@ -112,6 +112,24 @@ class _Handler(BaseHTTPRequestHandler):
                 return
             self._json(200, webui.activity(self.server))
             return
+        if path == "/api/convert/exporters":
+            if not webui._host_ok(self, self.server):
+                self._json(421, {"error": "unexpected Host header"})
+                return
+            self._json(200, {"ok": True, "exporters": converter_mod.exporters()})
+            return
+        if path == "/api/convert/jobs":
+            if not webui._host_ok(self, self.server):
+                self._json(421, {"error": "unexpected Host header"})
+                return
+            try:
+                jobs = converter_mod.recent(self.server.state_dir, n=10)
+            except Exception as e:  # noqa: BLE001 - a broken jobs folder must not break the page
+                log.warning("conversion jobs unavailable: %s", e)
+                self._json(500, {"ok": False, "error": f"cannot read the jobs folder: {e}"})
+                return
+            self._json(200, {"ok": True, "jobs": jobs})
+            return
         if path == "/lpr/meta":
             if not self._authorized():
                 self._json(401, {"error": "unauthorized"})
@@ -133,6 +151,39 @@ class _Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         path = self.path.split("?", 1)[0]
+        if path in ("/api/convert", "/api/convert/cancel"):
+            error, code = webui.authorize(self, self.server)
+            if error:
+                self._json(code, {"ok": False, "error": error})
+                return
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                if not 0 < length <= 8192:
+                    raise ValueError("invalid body length")
+                body = json.loads(self.rfile.read(length))
+                if not isinstance(body, dict):
+                    raise ValueError("body must be a JSON object")
+            except (ValueError, json.JSONDecodeError) as e:
+                self._json(400, {"ok": False, "error": str(e)})
+                return
+            try:
+                if path == "/api/convert":
+                    job = converter_mod.create(
+                        body.get("exporter"), body.get("ack") is True,
+                        state_dir=self.server.state_dir, environ=os.environ)
+                else:
+                    job = converter_mod.cancel(
+                        body.get("id"), state_dir=self.server.state_dir, environ=os.environ)
+            except converter_mod.JobError as e:
+                self._json(e.status, {"ok": False, "error": str(e)})
+                return
+            except OSError as e:
+                log.warning("conversion job folder: %s", e)
+                self._json(500, {"ok": False,
+                                 "error": f"cannot write the jobs folder: {e}"})
+                return
+            self._json(200, {"ok": True, "job": job})
+            return
         if path == "/api/control":
             error, code = webui.authorize(self, self.server)
             if error:
@@ -153,28 +204,42 @@ class _Handler(BaseHTTPRequestHandler):
             if not self._authorized():
                 self._json(401, {"error": "unauthorized"})
                 return
+            kind = {"/faces": "faces", "/face-embed": "face-embed",
+                    "/lpr": "plates", "/lpr-fusion": "plate-fusion"}[path]
+            started = time.monotonic()
             try:
                 bgr = self._read_frame()
             except Exception as e:  # noqa: BLE001
+                self.server.stats.record(
+                    (), (time.monotonic() - started) * 1000, str(e), kind=kind)
                 self._json(400, {"error": str(e)})
                 return
             if path in ("/lpr", "/lpr-fusion"):
                 service = getattr(self.server, "lpr", None)
                 if service is None or not service.available():
-                    self._json(503, {"error": "lpr model is not configured"})
+                    msg = "lpr model is not configured"
+                    self.server.stats.record(
+                        (), (time.monotonic() - started) * 1000, msg, kind=kind)
+                    self._json(503, {"error": msg})
                     return
                 try:
                     plates = (service.fusion_read(bgr) if path == "/lpr-fusion"
                               else service.read(bgr))
                 except Exception as e:  # noqa: BLE001
                     log.warning("LPR request failed: %s", e)
+                    self.server.stats.record(
+                        (), (time.monotonic() - started) * 1000, str(e), kind=kind)
                     self._json(503, {"error": str(e)})
                     return
+                self.server.stats.record((), (time.monotonic() - started) * 1000, kind=kind)
                 self._json(200, {"plates": plates})
                 return
             service = getattr(self.server, "face", None)
             if service is None or not service.available():
-                self._json(503, {"error": "face models are not configured"})
+                msg = "face models are not configured"
+                self.server.stats.record(
+                    (), (time.monotonic() - started) * 1000, msg, kind=kind)
+                self._json(503, {"error": msg})
                 return
             try:
                 if path == "/face-embed":
@@ -183,8 +248,11 @@ class _Handler(BaseHTTPRequestHandler):
                     faces = {"faces": service.detect(bgr)}
             except Exception as e:  # noqa: BLE001
                 log.warning("face request failed: %s", e)
+                self.server.stats.record(
+                    (), (time.monotonic() - started) * 1000, str(e), kind=kind)
                 self._json(503, {"error": str(e)})
                 return
+            self.server.stats.record((), (time.monotonic() - started) * 1000, kind=kind)
             self._json(200, faces)
             return
         if path != "/infer":
@@ -223,9 +291,7 @@ def _protect_parent_env():
 
 
 def _start_converter(stop):
-    python = (os.environ.get("DIY_INFERENCE_CONVERT_PYTHON") or "").strip()
-    run_job = (os.environ.get("DIY_INFERENCE_RUN_JOB") or
-               "/opt/diy-inference/tools/model_export/run_job.py")
+    python, run_job = webui.converter_paths()
     if not python:
         return None
     if not os.path.exists(python) or not os.path.exists(run_job):

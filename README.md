@@ -32,7 +32,7 @@ The daemon owns one detector and one converter. Clients send RGB frames to `/inf
 
 The process is independent of the device projects. Key and port only need the URL or the `diy-inference` network, so removing either client leaves the service running. The paths, API version, client modes and uninstall rules are in [docs/reference/install-contract.md](docs/reference/install-contract.md).
 
-The daemon also serves a local console at `http://127.0.0.1:8090/` and can report to a diy-orchestrator as its own project. The console shows request counts, latency, labels, host load and converter state, with restart and reboot controls. It does not select models; the client projects and the model library do that.
+The daemon also serves a local console at `http://127.0.0.1:8090/` and can report to a diy-orchestrator as its own project. The console shows request counts, latency, labels, host load, Face/LPR availability, converter state and jobs, with restart and reboot controls. It does not select models; the client projects and the model library do that.
 
 ## Features
 

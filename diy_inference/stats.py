@@ -54,11 +54,13 @@ class Stats:
         self.total_ms = 0.0
         self.last_ms = 0.0
         self.labels = Counter()
+        self.by_kind = Counter()
         self.recent = deque(maxlen=MAX_RECENT)
 
-    def record(self, detections=(), elapsed_ms=0.0, error=""):
+    def record(self, detections=(), elapsed_ms=0.0, error="", kind="infer"):
         labels = [str(d.get("label") or "") for d in detections
                   if isinstance(d, dict) and d.get("label")]
+        kind = str(kind or "infer")
         with self.lock:
             self.requests += 1
             self.total_ms += max(0.0, elapsed_ms)
@@ -66,9 +68,11 @@ class Stats:
             if error:
                 self.errors += 1
             self.labels.update(labels)
+            self.by_kind[kind] += 1
             self.recent.appendleft({
                 "at": time.time(),
                 "ms": round(max(0.0, elapsed_ms), 1),
+                "kind": kind,
                 "labels": labels,
                 "error": str(error)[:200],
             })
@@ -84,5 +88,6 @@ class Stats:
                 "avg_ms": round(self.total_ms / self.requests, 1) if self.requests else 0.0,
                 "last_ms": round(self.last_ms, 1),
                 "labels": self.labels.most_common(MAX_LABELS),
+                "by_kind": dict(self.by_kind),
                 "recent": list(self.recent),
             }

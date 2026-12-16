@@ -21,6 +21,9 @@ class FakeFace:
     def available(self):
         return True
 
+    def status(self):
+        return {"available": True, "model_dir": "/models/face", "error": ""}
+
     def detect(self, image):
         return [{"box": [1, 2, 3, 4], "score": 0.9, "landmarks": [0] * 10,
                  "embedding": [0.1] * 128, "sharpness": 12.0}]
@@ -32,6 +35,9 @@ class FakeFace:
 class FakeLpr:
     def available(self):
         return True
+
+    def status(self):
+        return {"available": True, "error": ""}
 
     def read(self, image):
         return [{"text": "ABC123", "confidence": 0.9, "detection_confidence": 0.9,
@@ -203,6 +209,96 @@ class ServerTest(unittest.TestCase):
             body = json.loads(resp.read())
         self.assertEqual(body["service"], "diy-inference")
         self.assertEqual(body["inference"]["requests"], 0)
+        self.assertTrue(body["face"]["available"])
+        self.assertEqual(body["face"]["model_dir"], "/models/face")
+        self.assertTrue(body["lpr"]["available"])
+        self.assertIn("converter_info", body)
+        self.assertIn(body["converter_info"]["state"], ("disabled", "stopped", "running"))
+
+    def test_face_lpr_and_fusion_record_activity(self):
+        from urllib import request
+        frame = np.zeros((2, 2, 3), dtype=np.uint8).tobytes()
+
+        def post(path):
+            req = request.Request(
+                self.url + path, method="POST", data=frame,
+                headers={"Authorization": "Bearer secret", "X-Frame-Width": "2",
+                         "X-Frame-Height": "2", "X-Frame-Format": "rgb24"})
+            with request.urlopen(req, timeout=2) as resp:
+                json.loads(resp.read())
+
+        for path in ("/faces", "/face-embed", "/lpr", "/lpr-fusion"):
+            post(path)
+        snap = self.httpd.stats.snapshot()
+        self.assertEqual(snap["requests"], 4)
+        self.assertEqual(snap["errors"], 0)
+        self.assertEqual(snap["by_kind"], {"faces": 1, "face-embed": 1,
+                                           "plates": 1, "plate-fusion": 1})
+        self.assertEqual({r["kind"] for r in snap["recent"]},
+                         {"faces", "face-embed", "plates", "plate-fusion"})
+
+    def test_converter_routes_create_list_cancel(self):
+        from urllib import error, request
+        jobs_dir = os.path.join(self.httpd.state_dir, "convert-jobs")
+        env = {"DIY_INFERENCE_CONVERT_JOBS": jobs_dir,
+               "DIY_INFERENCE_MODEL_LIBRARY": os.path.join(self.httpd.state_dir, "models")}
+
+        def get(path):
+            with request.urlopen(self.url + path, timeout=2) as resp:
+                return json.loads(resp.read())
+
+        def post(path, body, token="secret", csrf_token=None):
+            headers = {"Content-Type": "application/json",
+                       "X-CSRF-Token": self.httpd.csrf if csrf_token is None else csrf_token}
+            if token:
+                headers["X-UI-Token"] = token
+            req = request.Request(self.url + path, method="POST",
+                                  data=json.dumps(body).encode(), headers=headers)
+            try:
+                with request.urlopen(req, timeout=2) as resp:
+                    return resp.status, json.loads(resp.read())
+            except error.HTTPError as e:
+                return e.code, json.loads(e.read())
+
+        with mock.patch.dict(os.environ, env, clear=False):
+            self.assertEqual(len(get("/api/convert/exporters")["exporters"]), 6)
+            self.assertEqual(get("/api/convert/jobs")["jobs"], [])
+            self.assertEqual(post("/api/convert", {"exporter": "osnet"}, token="")[0], 401)
+            self.assertEqual(post("/api/convert", {"exporter": "osnet"},
+                                  csrf_token="wrong")[0], 403)
+            code, out = post("/api/convert", {"exporter": "osnet"})
+            self.assertEqual(code, 200)
+            job = out["job"]
+            self.assertEqual(job["state"], "queued")
+            self.assertEqual([j["id"] for j in get("/api/convert/jobs")["jobs"]], [job["id"]])
+            code, out = post("/api/convert/cancel", {"id": job["id"]})
+            self.assertEqual((code, out["job"]["state"]), (200, "cancelled"))
+            self.assertEqual(post("/api/convert/cancel", {"id": job["id"]})[0], 409)
+
+    def test_converter_status_distinguishes_states(self):
+        from types import SimpleNamespace
+        state = tempfile.mkdtemp()
+        self.addCleanup(lambda: __import__("shutil").rmtree(state, True))
+        env = {"DIY_INFERENCE_CONVERT_JOBS": os.path.join(state, "jobs"),
+               "DIY_INFERENCE_MODEL_LIBRARY": os.path.join(state, "models")}
+        server = SimpleNamespace(converter=None, state_dir=state)
+        with mock.patch.dict(os.environ, env, clear=False):
+            with mock.patch.dict(os.environ, {"DIY_INFERENCE_CONVERT_PYTHON": ""}, clear=False):
+                self.assertEqual(webui.converter_status(server)["state"], "disabled")
+            with mock.patch.dict(os.environ, {
+                    "DIY_INFERENCE_CONVERT_PYTHON": "/missing/python",
+                    "DIY_INFERENCE_RUN_JOB": "/missing/run_job.py"}, clear=False):
+                self.assertEqual(webui.converter_status(server)["state"], "misconfigured")
+            with mock.patch.dict(os.environ, {
+                    "DIY_INFERENCE_CONVERT_PYTHON": "/bin/true",
+                    "DIY_INFERENCE_RUN_JOB": "/bin/true"}, clear=False):
+                self.assertEqual(webui.converter_status(server)["state"], "stopped")
+            server.converter = SimpleNamespace(poll=lambda: None)
+            self.assertEqual(webui.converter_status(server)["state"], "running")
+            server.converter = SimpleNamespace(poll=lambda: 7)
+            info = webui.converter_status(server)
+            self.assertEqual(info["state"], "stopped")
+            self.assertIn("code 7", info["reason"])
 
     def test_control_rejects_a_missing_csrf_token(self):
         from urllib import error, request

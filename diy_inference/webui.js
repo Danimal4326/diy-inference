@@ -2,8 +2,12 @@
 (() => {
   const csrf = document.querySelector('meta[name="csrf"]').content;
   let uiToken = sessionStorage.getItem('diy-inference-ui-token') || '';
+  let lastStatus = null;
+  let pending = false;
+  let convertPending = false;
+  let exporters = [];
   const $ = (id) => document.getElementById(id);
-  const esc = (v) => String(v ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+  const esc = (v) => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   const fmt = (n) => Number(n || 0).toLocaleString();
   const bytes = (n) => {
     n = Number(n || 0);
@@ -11,7 +15,10 @@
     if (n >= 1 << 20) return (n / (1 << 20)).toFixed(0) + ' MiB';
     return fmt(n) + ' B';
   };
-  const when = (s) => new Date((s || 0) * 1000).toLocaleTimeString();
+  const when = (s) => {
+    const d = new Date((s || 0) * 1000);
+    return Number.isNaN(d.getTime()) ? 'unknown' : d.toLocaleString();
+  };
 
   const mode = () => localStorage.getItem('diy-inference-mode') || 'auto';
   const setMode = (m) => {
@@ -22,80 +29,325 @@
   $('mode').onclick = () => setMode(mode() === 'auto' ? (document.documentElement.dataset.mode === 'dark' ? 'light' : 'dark') : 'auto');
   setMode(mode());
 
-  document.querySelectorAll('nav.tabs a').forEach(a => a.onclick = (e) => {
-    e.preventDefault();
-    const view = a.dataset.view;
-    document.querySelectorAll('nav.tabs a').forEach(x => x.removeAttribute('aria-current'));
-    a.setAttribute('aria-current', 'page');
-    ['overview','activity','system'].forEach(v => $('view-' + v).hidden = v !== view);
+  const views = ['overview', 'activity', 'models', 'system'];
+  const viewFromHash = () => {
+    const view = (location.hash || '').replace(/^#/, '');
+    return views.includes(view) ? view : 'overview';
+  };
+  const showView = (view) => {
+    views.forEach(v => { $('view-' + v).hidden = v !== view; });
+    document.querySelectorAll('nav.tabs a').forEach(a => {
+      if (a.dataset.view === view) a.setAttribute('aria-current', 'page');
+      else a.removeAttribute('aria-current');
+    });
+  };
+  document.querySelectorAll('nav.tabs a').forEach(a => {
+    a.onclick = (e) => {
+      e.preventDefault();
+      const view = a.dataset.view;
+      if (viewFromHash() === view) showView(view);
+      else location.hash = view;
+    };
   });
+  window.addEventListener('hashchange', () => showView(viewFromHash()));
+  showView(viewFromHash());
 
   const cards = (el, items) => {
-    el.innerHTML = items.map(([k, v, cls]) => `<div class="card"><div class="k">${esc(k)}</div><div class="v ${cls || ''}">${esc(v)}</div></div>`).join('');
+    el.innerHTML = items.map(([k, v, cls]) => `<div class="card"><div class="k">${esc(k)}</div><div class="v ${esc(cls || '')}">${esc(v)}</div></div>`).join('');
   };
-  const feed = (el, rows) => {
-    if (!rows || !rows.length) { el.innerHTML = '<li><span class="muted">No inference requests yet.</span></li>'; return; }
-    el.innerHTML = rows.map(r => `<li><div><b>${r.labels.length ? r.labels.map(esc).join(', ') : (r.error ? 'error' : 'no detections')}</b>${r.error ? `<div class="watch">${esc(r.error)}</div>` : ''}</div><small>${when(r.at)} · ${r.ms} ms</small></li>`).join('');
+  const kindNames = {
+    infer: 'inference',
+    faces: 'face detection',
+    'face-embed': 'face embedding',
+    plates: 'plate reading',
+    'plate-fusion': 'plate fusion',
+  };
+  const feed = (el, rows, empty = 'No inference requests yet.') => {
+    if (!Array.isArray(rows) || !rows.length) {
+      el.innerHTML = `<li><span class="muted">${esc(empty)}</span></li>`;
+      return;
+    }
+    el.innerHTML = rows.map(r => {
+      const labels = Array.isArray(r.labels) ? r.labels : [];
+      const kindName = kindNames[r.kind] || 'inference';
+      const title = labels.length ? labels.map(esc).join(', ')
+        : esc(r.error ? kindName + ' error'
+          : (r.kind && r.kind !== 'infer' ? kindName : 'no detections'));
+      return `<li><div><b>${title}</b>${r.error ? `<div class="watch">${esc(r.error)}</div>` : ''}</div>` +
+        `<small>${esc(when(r.at))} · ${esc(r.ms)} ms</small></li>`;
+    }).join('');
   };
 
-  async function refresh() {
+  function converterLabel(ci) {
+    const state = (ci && ci.state) || 'unknown';
+    return state === 'running' && ci.heartbeat === false ? 'running (no heartbeat)' : state;
+  }
+  function converterClass(ci) {
+    const state = (ci && ci.state) || '';
+    if (state === 'running') return ci.heartbeat === false ? 'warn' : 'ok';
+    if (state === 'misconfigured') return 'bad';
+    if (state === 'stopped') return 'warn';
+    return 'idle';
+  }
+  function syncControls() {
+    const controls = (lastStatus && lastStatus.controls) || {};
+    $('restart').disabled = pending || !controls.restart;
+    $('reboot').disabled = pending || !controls.reboot;
+  }
+
+  function renderBackends(s) {
+    const face = s.face || {};
+    const lpr = s.lpr || {};
+    const ci = s.converter_info || {};
+    const faceOk = !!face.available;
+    const lprOk = !!lpr.available;
+    cards($('backends'), [
+      ['Detector', s.model + ' on ' + s.device],
+      ['Face', faceOk ? 'ready' : 'unavailable', faceOk ? 'ok' : 'bad'],
+      ['LPR', lprOk ? 'ready' : 'unavailable', lprOk ? 'ok' : 'bad'],
+      ['Converter', converterLabel(ci), converterClass(ci)],
+    ]);
+    const notes = [];
+    if (face.model_dir) notes.push('Face models: ' + face.model_dir);
+    if (face.error) notes.push('Face error: ' + face.error);
+    if (lpr.error) notes.push('LPR error: ' + lpr.error);
+    if (ci.reason) notes.push('Converter: ' + ci.reason);
+    if (ci.jobs_error) notes.push('Jobs: ' + ci.jobs_error);
+    $('backend-note').textContent = notes.join(' · ');
+    const pill = $('converter-state');
+    pill.className = 'pill ' + converterClass(ci);
+    pill.textContent = converterLabel(ci);
+    $('converter-reason').textContent = ci.state === 'running'
+      ? (ci.heartbeat ? 'Heartbeat active.' : 'Converter process is running; no heartbeat yet.')
+      : (ci.reason || 'Converter state is unknown.');
+  }
+
+  function renderJobs(jobs) {
+    const rows = Array.isArray(jobs) ? jobs : [];
+    $('jobs-count').textContent = rows.length ? `${rows.length} recent` : '';
+    if (!rows.length) {
+      $('jobs').innerHTML = '<li><span class="muted">No conversion jobs yet.</span></li>';
+      return;
+    }
+    const stateClass = (st) => st === 'done' ? 'ok' : st === 'failed' ? 'bad'
+      : st === 'running' ? 'warn' : 'idle';
+    $('jobs').innerHTML = rows.map(j => {
+      const state = j.state || 'queued';
+      const active = state === 'queued' || state === 'running';
+      const pct = Math.max(0, Math.min(100, Math.round(Number(j.progress || 0) * 100)));
+      const logs = Array.isArray(j.log) && j.log.length;
+      const cancel = active
+        ? `<button class="btn" type="button" data-job-cancel="${esc(j.id)}"${convertPending || j.cancel_requested ? ' disabled' : ''}>${j.cancel_requested ? 'Cancelling...' : 'Cancel'}</button>`
+        : '';
+      const retry = (state === 'failed' || state === 'cancelled')
+        ? `<button class="btn" type="button" data-job-retry="${esc(j.id)}"${convertPending ? ' disabled' : ''}>Retry</button>`
+        : '';
+      const model = j.model_id ? `<div class="watch">Installed as ${esc(j.model_id)}</div>` : '';
+      const error = j.error ? `<div class="watch bad-text">${esc(j.error)}</div>` : '';
+      const hint = j.hint ? `<p class="note">${esc(j.hint)}</p>` : '';
+      const log = logs
+        ? `<details><summary>Log (${j.log.length} lines)</summary><pre class="log">${esc(j.log.join('\n'))}</pre></details>`
+        : '';
+      return `<li class="job" data-job="${esc(j.id)}">` +
+        `<div class="job-head"><div><b>${esc(j.name || j.exporter || 'conversion')}</b>` +
+        `<div class="watch">${esc(j.id)}${j.step ? ' · ' + esc(j.step) : ''}</div></div>` +
+        `<span class="pill ${stateClass(state)}">${esc(state)}</span></div>` +
+        `<div class="progress"><span style="width:${pct}%"></span></div>` +
+        `<div class="watch">${pct}% complete</div>${model}${error}${hint}${log}` +
+        (cancel || retry ? `<div class="actions">${cancel}${retry}</div>` : '') +
+        '</li>';
+    }).join('');
+    $('jobs').querySelectorAll('[data-job-cancel]').forEach(b => {
+      b.onclick = () => cancelJob(b.dataset.jobCancel);
+    });
+    $('jobs').querySelectorAll('[data-job-retry]').forEach(b => {
+      b.onclick = () => retryJob(b.dataset.jobRetry);
+    });
+  }
+
+  function renderStatus(s) {
+    const inf = s.inference || {};
+    const host = s.host || {};
+    const ci = s.converter_info || {};
+    $('status').innerHTML = `<span class="pill ok">online · ${esc(s.device)}</span>`;
+    $('uptime').textContent = `${fmt(inf.uptime_s)} s uptime`;
+    cards($('cards'), [
+      ['Requests', fmt(inf.requests)],
+      ['Errors', fmt(inf.errors), inf.errors ? 'bad' : ''],
+      ['Average', (inf.avg_ms || 0) + ' ms'],
+      ['Last', (inf.last_ms || 0) + ' ms'],
+      ['CPU load', (host.load1 || 0) + ' / ' + host.cpus],
+      ['Memory', bytes(host.used_bytes) + ' / ' + bytes(host.total_bytes)],
+    ]);
+    cards($('system'), [
+      ['Model', s.model],
+      ['Device', s.device],
+      ['Converter', converterLabel(ci), converterClass(ci)],
+      ['Bind', s.bind + ':' + s.port],
+      ['PID', s.pid],
+      ['Version', s.version],
+      ['Disk used', bytes(host.disk_used_bytes) + ' / ' + bytes(host.disk_total_bytes)],
+    ]);
+    $('about-model').textContent = s.model;
+    renderBackends(s);
+    renderJobs(ci.jobs || []);
+    $('labels').innerHTML = (inf.labels || []).map(([name, n]) => `<span class="label">${esc(name)}<span>${fmt(n)}</span></span>`).join('') || '<span class="muted">None yet.</span>';
+    feed($('recent'), (inf.recent || []).slice(0, 6));
+  }
+
+  async function fetchJson(url) {
+    const r = await fetch(url, {cache: 'no-store'});
+    let body = null;
+    try { body = await r.json(); } catch (e) { body = null; }
+    if (!r.ok) throw new Error((body && body.error) || ('HTTP ' + r.status));
+    if (!body || typeof body !== 'object') throw new Error('invalid response');
+    return body;
+  }
+
+  async function refreshStatus() {
+    let s;
+    try { s = await fetchJson('/api/status'); }
+    catch (e) {
+      lastStatus = null;
+      $('status').innerHTML = '<span class="pill bad">unreachable</span>';
+      syncControls();
+      return;
+    }
+    lastStatus = s;
+    renderStatus(s);
+    syncControls();
+  }
+
+  async function refreshActivity() {
     try {
-      const r = await fetch('/api/status', {cache: 'no-store'});
-      if (!r.ok) throw new Error('status ' + r.status);
-      const s = await r.json();
-      const inf = s.inference || {};
-      $('status').innerHTML = `<span class="pill ok">online · ${esc(s.device)}</span>`;
-      $('uptime').textContent = `${fmt(inf.uptime_s)} s uptime`;
-      cards($('cards'), [
-        ['Requests', fmt(inf.requests)],
-        ['Errors', fmt(inf.errors), inf.errors ? 'bad' : ''],
-        ['Average', (inf.avg_ms || 0) + ' ms'],
-        ['Last', (inf.last_ms || 0) + ' ms'],
-        ['CPU load', (s.host.load1 || 0) + ' / ' + s.host.cpus],
-        ['Memory', bytes(s.host.used_bytes) + ' / ' + bytes(s.host.total_bytes)],
-      ]);
-      cards($('system'), [
-        ['Model', s.model],
-        ['Device', s.device],
-        ['Converter', s.converter ? 'running' : 'off'],
-        ['Bind', s.bind + ':' + s.port],
-        ['PID', s.pid],
-        ['Version', s.version],
-        ['Disk used', bytes(s.host.disk_used_bytes) + ' / ' + bytes(s.host.disk_total_bytes)],
-      ]);
-      $('about-model').textContent = s.model;
-      $('reboot').disabled = !(s.controls && s.controls.reboot);
-      $('labels').innerHTML = (inf.labels || []).map(([name, n]) => `<span class="label">${esc(name)}<span>${fmt(n)}</span></span>`).join('') || '<span class="muted">None yet.</span>';
-      feed($('recent'), (inf.recent || []).slice(0, 6));
-      feed($('activity'), (await (await fetch('/api/activity', {cache: 'no-store'})).json()).events || []);
+      const data = await fetchJson('/api/activity');
+      if (!Array.isArray(data.events)) throw new Error('invalid activity response');
+      feed($('activity'), data.events);
+      $('activity-count').textContent = data.events.length >= 50 ? 'Last 50 requests' : `${data.events.length} recent requests`;
     } catch (e) {
-      $('status').innerHTML = `<span class="pill bad">unreachable</span>`;
+      $('activity').innerHTML = `<li><span class="muted">Activity unavailable: ${esc(e.message || 'request failed')}</span></li>`;
     }
   }
 
-  async function act(action) {
-    if (action === 'reboot' && !confirm('Reboot the host running diy-inference?')) return;
-    const send = async () => fetch('/api/control', {
+  async function refresh() {
+    await Promise.all([refreshStatus(), refreshActivity()]);
+  }
+
+  async function postAction(path, body) {
+    const send = () => fetch(path, {
       method: 'POST',
       headers: {'Content-Type': 'application/json', 'X-CSRF-Token': csrf,
                 ...(uiToken ? {'X-UI-Token': uiToken} : {})},
-      body: JSON.stringify({action, confirm: action === 'reboot' ? 'reboot' : ''}),
+      body: JSON.stringify(body),
     });
     let r = await send();
     if (r.status === 401) {
       const entered = prompt('Inference access token');
-      if (entered) {
-        uiToken = entered.trim();
-        sessionStorage.setItem('diy-inference-ui-token', uiToken);
-        r = await send();
-      }
+      if (!entered || !entered.trim()) return {ok: false, status: 401, body: {error: 'access token required'}};
+      uiToken = entered.trim();
+      sessionStorage.setItem('diy-inference-ui-token', uiToken);
+      r = await send();
     }
-    const body = await r.json().catch(() => ({}));
-    $('result').textContent = body.message || body.error || ('HTTP ' + r.status);
+    let data = {};
+    try { data = await r.json(); } catch (e) { data = {}; }
+    return {ok: r.ok, status: r.status, body: data};
   }
+
+  async function act(action) {
+    if (pending) return;
+    if (action === 'restart' && !confirm('Restart the diy-inference service? It exits and the service manager starts it again.')) return;
+    if (action === 'reboot' && !confirm('Reboot the host running diy-inference?')) return;
+    pending = true;
+    syncControls();
+    $('result').textContent = '';
+    try {
+      const res = await postAction('/api/control', {action, confirm: action === 'reboot' ? 'reboot' : ''});
+      const body = res.body || {};
+      $('result').textContent = body.message || body.error || ('HTTP ' + res.status);
+      if (res.ok) lastStatus = null;
+    } catch (e) {
+      $('result').textContent = 'Control request failed: ' + (e.message || 'network error');
+    } finally {
+      pending = false;
+      syncControls();
+    }
+  }
+
+  function currentJobs() {
+    return (lastStatus && lastStatus.converter_info && lastStatus.converter_info.jobs) || [];
+  }
+
+  async function convertAction(path, body, okText) {
+    if (convertPending) return;
+    convertPending = true;
+    $('start-job').disabled = true;
+    renderJobs(currentJobs());
+    $('convert-result').textContent = '';
+    try {
+      const res = await postAction(path, body);
+      const data = res.body || {};
+      $('convert-result').textContent = res.ok ? (data.message || okText || 'Done')
+        : (data.error || ('HTTP ' + res.status));
+      if (res.ok) await refreshStatus();
+    } catch (e) {
+      $('convert-result').textContent = 'Conversion request failed: ' + (e.message || 'network error');
+    } finally {
+      convertPending = false;
+      $('start-job').disabled = !exporters.length;
+      renderJobs(currentJobs());
+    }
+  }
+
+  function queueConversion(exporter, ack, message) {
+    return convertAction('/api/convert', {exporter, ack: !!ack}, message);
+  }
+
+  function retryJob(id) {
+    const job = currentJobs().find(j => j.id === id);
+    if (!job) {
+      $('convert-result').textContent = 'That job is no longer listed.';
+      return;
+    }
+    queueConversion(job.exporter, !!job.ack, 'Retry queued.');
+  }
+
+  function cancelJob(id) {
+    if (!confirm('Cancel this conversion job?')) return;
+    convertAction('/api/convert/cancel', {id}, 'Cancellation requested.');
+  }
+
+  async function loadExporters() {
+    try {
+      const data = await fetchJson('/api/convert/exporters');
+      exporters = Array.isArray(data.exporters) ? data.exporters : [];
+    } catch (e) {
+      exporters = [];
+      $('convert-result').textContent = 'Exporters unavailable: ' + (e.message || 'request failed');
+    }
+    const select = $('exporter');
+    select.innerHTML = exporters.length
+      ? exporters.map(e => `<option value="${esc(e.id)}">${esc(e.name || e.id)}</option>`).join('')
+      : '<option value="">No exporters</option>';
+    select.disabled = !exporters.length;
+    $('start-job').disabled = !exporters.length || convertPending;
+  }
+
+  $('start-job').onclick = () => {
+    if (convertPending || !exporters.length) return;
+    const ex = exporters.find(e => e.id === $('exporter').value);
+    if (!ex) return;
+    let ack = false;
+    if (ex.needs_ack) {
+      if (!confirm((ex.ack_text || 'This exporter has a licence note.') + '\n\nQueue this conversion?')) return;
+      ack = true;
+    }
+    queueConversion(ex.id, ack, 'Conversion queued.');
+  };
   $('restart').onclick = () => act('restart');
   $('reboot').onclick = () => act('reboot');
 
+  syncControls();
   refresh();
+  loadExporters();
   setInterval(refresh, 5000);
 })();

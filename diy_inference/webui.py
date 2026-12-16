@@ -10,9 +10,10 @@ import threading
 import time
 from urllib.parse import urlsplit
 
-from . import __version__, stats
+from . import __version__, converter, stats
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+DEFAULT_RUN_JOB = "/opt/diy-inference/tools/model_export/run_job.py"
 
 
 def _asset(name):
@@ -28,6 +29,65 @@ def index(csrf, model):
                 .replace("{{VERSION}}", __version__)).encode("utf-8")
 
 
+def converter_paths():
+    python = (os.environ.get("DIY_INFERENCE_CONVERT_PYTHON") or "").strip()
+    run_job = (os.environ.get("DIY_INFERENCE_RUN_JOB") or DEFAULT_RUN_JOB).strip()
+    return python, run_job
+
+
+def _service_status(service):
+    if service is None:
+        return {"available": False, "error": "not configured"}
+    status_fn = getattr(service, "status", None)
+    if callable(status_fn):
+        try:
+            data = status_fn()
+        except Exception as e:  # noqa: BLE001 - a broken optional service must not hide the page
+            return {"available": False, "error": str(e)}
+        if isinstance(data, dict):
+            return data
+    try:
+        available = bool(service.available())
+    except Exception as e:  # noqa: BLE001
+        return {"available": False, "error": str(e)}
+    return {"available": available, "error": ""}
+
+
+def converter_status(server):
+    python, run_job = converter_paths()
+    proc = getattr(server, "converter", None)
+    state_dir = getattr(server, "state_dir", "")
+    jobs, jobs_error, heartbeat = [], "", False
+    try:
+        heartbeat = converter.converter_alive(converter.jobs_root(state_dir))
+        jobs = converter.recent(state_dir, n=10)
+    except Exception as e:  # noqa: BLE001 - a broken jobs folder must not hide the page
+        jobs_error = str(e)
+    if proc is not None:
+        poll = getattr(proc, "poll", None)
+        rc, poll_error = None, ""
+        if callable(poll):
+            try:
+                rc = poll()
+            except Exception as e:  # noqa: BLE001
+                poll_error = str(e)
+        if poll_error:
+            state, running, reason = "stopped", False, f"converter status failed: {poll_error}"
+        elif rc is None:
+            state, running, reason = "running", True, ""
+        else:
+            state, running, reason = "stopped", False, f"converter exited with code {rc}"
+    elif not python:
+        state, running, reason = "disabled", False, "DIY_INFERENCE_CONVERT_PYTHON is unset"
+    elif not os.path.exists(python) or not os.path.exists(run_job):
+        missing = python if not os.path.exists(python) else run_job
+        state, running, reason = "misconfigured", False, f"{missing} is missing"
+    else:
+        state, running, reason = "stopped", False, "converter process is not running"
+    return {"state": state, "running": running, "reason": reason,
+            "heartbeat": heartbeat, "jobs": jobs, "jobs_error": jobs_error}
+
+
 def status(server):
     body = {
         "ok": True,
@@ -36,7 +96,10 @@ def status(server):
         "version": __version__,
         "model": server.model,
         "device": server.device,
+        "face": _service_status(getattr(server, "face", None)),
+        "lpr": _service_status(getattr(server, "lpr", None)),
         "converter": server.converter is not None,
+        "converter_info": converter_status(server),
         "bind": server.bind_host,
         "port": server.bind_port,
         "pid": os.getpid(),
