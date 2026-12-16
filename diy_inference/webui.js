@@ -20,14 +20,31 @@
     return Number.isNaN(d.getTime()) ? 'unknown' : d.toLocaleString();
   };
 
-  const mode = () => localStorage.getItem('diy-inference-mode') || 'auto';
-  const setMode = (m) => {
-    localStorage.setItem('diy-inference-mode', m);
-    document.documentElement.dataset.mode = m === 'auto' ? (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light') : m;
-    $('mode').textContent = m[0].toUpperCase() + m.slice(1);
+  const mode = () => {
+    const saved = localStorage.getItem('diy-inference-mode');
+    return ['auto', 'light', 'dark'].includes(saved) ? saved : 'auto';
   };
-  $('mode').onclick = () => setMode(mode() === 'auto' ? (document.documentElement.dataset.mode === 'dark' ? 'light' : 'dark') : 'auto');
-  setMode(mode());
+  const darkQuery = window.matchMedia ? window.matchMedia('(prefers-color-scheme: dark)') : null;
+  const applyMode = () => {
+    const m = mode();
+    const resolved = m === 'auto' ? (darkQuery && darkQuery.matches ? 'dark' : 'light') : m;
+    document.documentElement.dataset.mode = resolved;
+    const btn = $('mode');
+    const label = m[0].toUpperCase() + m.slice(1);
+    btn.textContent = label;
+    btn.title = 'Color theme: ' + label;
+    btn.setAttribute('aria-label', 'Color theme: ' + label);
+  };
+  $('mode').onclick = () => {
+    const next = mode() === 'auto' ? 'light' : mode() === 'light' ? 'dark' : 'auto';
+    localStorage.setItem('diy-inference-mode', next);
+    applyMode();
+  };
+  if (darkQuery) {
+    if (darkQuery.addEventListener) darkQuery.addEventListener('change', applyMode);
+    else if (darkQuery.addListener) darkQuery.addListener(applyMode);
+  }
+  applyMode();
 
   const views = ['overview', 'activity', 'models', 'system'];
   const viewFromHash = () => {
@@ -37,8 +54,14 @@
   const showView = (view) => {
     views.forEach(v => { $('view-' + v).hidden = v !== view; });
     document.querySelectorAll('nav.tabs a').forEach(a => {
-      if (a.dataset.view === view) a.setAttribute('aria-current', 'page');
-      else a.removeAttribute('aria-current');
+      const selected = a.dataset.view === view;
+      if (selected) {
+        a.setAttribute('aria-current', 'page');
+        a.setAttribute('aria-selected', 'true');
+      } else {
+        a.removeAttribute('aria-current');
+        a.setAttribute('aria-selected', 'false');
+      }
     });
   };
   document.querySelectorAll('nav.tabs a').forEach(a => {
@@ -78,9 +101,35 @@
     }).join('');
   };
 
+  function baseName(path) {
+    const text = String(path || '');
+    return text.split(/[\\/]/).pop() || text;
+  }
+  function providerLabel(device) {
+    const raw = String(device || '');
+    const known = {
+      CPUExecutionProvider: 'CPU',
+      CUDAExecutionProvider: 'CUDA',
+      CoreMLExecutionProvider: 'Core ML',
+      DmlExecutionProvider: 'DirectML',
+      TensorrtExecutionProvider: 'TensorRT',
+      OpenVINOExecutionProvider: 'OpenVINO',
+      RKNN: 'RKNN NPU',
+    };
+    return known[raw] || raw.replace(/ExecutionProvider$/, '') || 'unknown';
+  }
+  function bindLabel(host, port) {
+    const h = String(host || '');
+    const shown = h.includes(':') && !h.startsWith('[') ? '[' + h + ']' : h;
+    return shown + ':' + port;
+  }
   function converterLabel(ci) {
     const state = (ci && ci.state) || 'unknown';
     return state === 'running' && ci.heartbeat === false ? 'running (no heartbeat)' : state;
+  }
+  function converterSummary(ci) {
+    const label = converterLabel(ci);
+    return ci && ci.reason ? label + ': ' + ci.reason : label;
   }
   function converterClass(ci) {
     const state = (ci && ci.state) || '';
@@ -101,8 +150,9 @@
     const ci = s.converter_info || {};
     const faceOk = !!face.available;
     const lprOk = !!lpr.available;
+    const provider = providerLabel(s.device);
     cards($('backends'), [
-      ['Detector', s.model + ' on ' + s.device],
+      ['Detector', baseName(s.model) + ' on ' + provider],
       ['Face', faceOk ? 'ready' : 'unavailable', faceOk ? 'ok' : 'bad'],
       ['LPR', lprOk ? 'ready' : 'unavailable', lprOk ? 'ok' : 'bad'],
       ['Converter', converterLabel(ci), converterClass(ci)],
@@ -169,26 +219,28 @@
     const inf = s.inference || {};
     const host = s.host || {};
     const ci = s.converter_info || {};
-    $('status').innerHTML = `<span class="pill ok">online · ${esc(s.device)}</span>`;
+    const provider = providerLabel(s.device);
+    $('status').innerHTML = `<span class="pill ok">online · ${esc(provider)}</span>`;
     $('uptime').textContent = `${fmt(inf.uptime_s)} s uptime`;
     cards($('cards'), [
       ['Requests', fmt(inf.requests)],
       ['Errors', fmt(inf.errors), inf.errors ? 'bad' : ''],
-      ['Average', (inf.avg_ms || 0) + ' ms'],
-      ['Last', (inf.last_ms || 0) + ' ms'],
-      ['CPU load', (host.load1 || 0) + ' / ' + host.cpus],
+      ['Average latency', (inf.avg_ms || 0) + ' ms'],
+      ['Last latency', (inf.last_ms || 0) + ' ms'],
+      ['CPU load (1 min)', Number(host.load1 || 0).toFixed(2) + ' on ' + fmt(host.cpus || 0) + ' CPUs'],
       ['Memory', bytes(host.used_bytes) + ' / ' + bytes(host.total_bytes)],
     ]);
     cards($('system'), [
-      ['Model', s.model],
-      ['Device', s.device],
-      ['Converter', converterLabel(ci), converterClass(ci)],
-      ['Bind', s.bind + ':' + s.port],
+      ['Model', baseName(s.model)],
+      ['Device', provider],
+      ['Converter', converterSummary(ci), converterClass(ci)],
+      ['Bind', bindLabel(s.bind, s.port)],
       ['PID', s.pid],
       ['Version', s.version],
       ['Disk used', bytes(host.disk_used_bytes) + ' / ' + bytes(host.disk_total_bytes)],
     ]);
-    $('about-model').textContent = s.model;
+    $('about-model').textContent = baseName(s.model);
+    $('about-model').title = s.model;
     renderBackends(s);
     renderJobs(ci.jobs || []);
     $('labels').innerHTML = (inf.labels || []).map(([name, n]) => `<span class="label">${esc(name)}<span>${fmt(n)}</span></span>`).join('') || '<span class="muted">None yet.</span>';

@@ -26,6 +26,7 @@ def index(csrf, model):
     import html
     return (text.replace("{{CSRF}}", csrf)
                 .replace("{{MODEL}}", html.escape(model))
+                .replace("{{MODEL_NAME}}", html.escape(os.path.basename(model or "") or "model"))
                 .replace("{{VERSION}}", __version__)).encode("utf-8")
 
 

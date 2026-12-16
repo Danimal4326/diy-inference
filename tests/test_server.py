@@ -215,6 +215,28 @@ class ServerTest(unittest.TestCase):
         self.assertIn("converter_info", body)
         self.assertIn(body["converter_info"]["state"], ("disabled", "stopped", "running"))
 
+    def test_console_uses_basename_and_accessible_cleanup(self):
+        self.httpd.model = "/var/lib/models/foo.rknn"
+        with __import__("urllib.request", fromlist=["urlopen"]).urlopen(
+                self.url + "/", timeout=2) as resp:
+            page = resp.read().decode()
+        self.assertIn("<title>diy-inference · foo.rknn</title>", page)
+        self.assertIn('title="/var/lib/models/foo.rknn"', page)
+        self.assertNotIn("<title>diy-inference · /var/lib/models/foo.rknn</title>", page)
+        self.assertIn('<dd id="about-model" title="/var/lib/models/foo.rknn">foo.rknn</dd>', page)
+        self.assertIn('role="tablist"', page)
+        self.assertIn('role="tabpanel"', page)
+        self.assertIn("Detector labels", page)
+        self.assertNotIn("<h2>Labels</h2>", page)
+        js = webui._asset("webui.js").decode()
+        for text in ("function baseName", "function providerLabel", "function bindLabel", "Average latency",
+                     "Last latency", "CPU load (1 min)", "Color theme: ",
+                     "mode() === 'auto' ? 'light'"):
+            self.assertIn(text, js)
+        css = webui._asset("webui.css").decode()
+        self.assertIn("flex-wrap:wrap", css)
+        self.assertIn(":focus-visible", css)
+
     def test_face_lpr_and_fusion_record_activity(self):
         from urllib import request
         frame = np.zeros((2, 2, 3), dtype=np.uint8).tobytes()

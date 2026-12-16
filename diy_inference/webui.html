@@ -6,37 +6,37 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
 <meta name="csrf" content="{{CSRF}}">
-<title>diy-inference · {{MODEL}}</title>
+<title>diy-inference · {{MODEL_NAME}}</title>
 <link rel="stylesheet" href="/webui.css">
 </head>
 <body>
 <header class="top">
   <div class="wrap top-row">
-    <div class="brand"><span class="mark">di</span><span>diy-inference <small>{{MODEL}}</small></span></div>
-    <div class="status" id="status"><span class="pill idle">loading</span></div>
+    <div class="brand"><span class="mark">di</span><span>diy-inference <small title="{{MODEL}}">{{MODEL_NAME}}</small></span></div>
+    <div class="status" id="status" role="status" aria-live="polite"><span class="pill idle">loading</span></div>
     <button class="btn" id="mode" type="button">Auto</button>
   </div>
-  <nav class="wrap tabs">
-    <a href="#overview" data-view="overview" aria-current="page">Overview</a>
-    <a href="#activity" data-view="activity">Activity</a>
-    <a href="#models" data-view="models">Models</a>
-    <a href="#system" data-view="system">System</a>
+  <nav class="wrap tabs" role="tablist" aria-label="Console views">
+    <a href="#overview" id="tab-overview" data-view="overview" role="tab" aria-controls="view-overview" aria-selected="true" aria-current="page">Overview</a>
+    <a href="#activity" id="tab-activity" data-view="activity" role="tab" aria-controls="view-activity" aria-selected="false">Activity</a>
+    <a href="#models" id="tab-models" data-view="models" role="tab" aria-controls="view-models" aria-selected="false">Models</a>
+    <a href="#system" id="tab-system" data-view="system" role="tab" aria-controls="view-system" aria-selected="false">System</a>
   </nav>
 </header>
 <main class="wrap">
-  <section id="view-overview">
+  <section id="view-overview" role="tabpanel" aria-labelledby="tab-overview">
     <div class="head"><h1>Overview</h1><span class="muted" id="uptime"></span></div>
     <div class="cards" id="cards"></div>
     <div class="grid">
       <section class="panel"><div class="panel-head"><h2>Recent work</h2><a href="#activity">See all</a></div><ul class="feed" id="recent"></ul></section>
-      <section class="panel"><div class="panel-head"><h2>Labels</h2></div><div class="labels" id="labels"></div></section>
+      <section class="panel"><div class="panel-head"><h2>Detector labels</h2></div><div class="labels" id="labels"></div></section>
     </div>
   </section>
-  <section id="view-activity" hidden>
+  <section id="view-activity" role="tabpanel" aria-labelledby="tab-activity" hidden>
     <div class="head"><h1>Activity</h1><span class="muted" id="activity-count">Recent requests</span></div>
-    <section class="panel"><ul class="feed" id="activity"></ul></section>
+    <section class="panel"><ul class="feed" id="activity" aria-live="polite"></ul></section>
   </section>
-  <section id="view-models" hidden>
+  <section id="view-models" role="tabpanel" aria-labelledby="tab-models" hidden>
     <div class="head"><h1>Models</h1><span class="muted">loaded backends and conversion status</span></div>
     <div class="cards" id="backends"></div>
     <p class="note" id="backend-note"></p>
@@ -50,10 +50,10 @@
       </div>
       <p class="result" id="convert-result" aria-live="polite"></p>
       <div class="panel-head sub"><h2>Recent jobs</h2><span class="muted" id="jobs-count"></span></div>
-      <ul class="jobs" id="jobs"></ul>
+      <ul class="jobs" id="jobs" aria-live="polite"></ul>
     </section>
   </section>
-  <section id="view-system" hidden>
+  <section id="view-system" role="tabpanel" aria-labelledby="tab-system" hidden>
     <div class="head"><h1>System</h1></div>
     <div class="cards" id="system"></div>
     <section class="panel">
@@ -66,7 +66,7 @@
       <p class="result" id="result" aria-live="polite"></p>
     </section>
     <section class="panel"><div class="panel-head"><h2>About</h2></div><dl class="kv">
-      <dt>Version</dt><dd>{{VERSION}}</dd><dt>API</dt><dd>1</dd><dt>Model</dt><dd id="about-model">{{MODEL}}</dd>
+      <dt>Version</dt><dd>{{VERSION}}</dd><dt>API</dt><dd>1</dd><dt>Model</dt><dd id="about-model" title="{{MODEL}}">{{MODEL_NAME}}</dd>
     </dl></section>
   </section>
 </main>
