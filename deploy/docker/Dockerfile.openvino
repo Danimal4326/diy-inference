@@ -1,0 +1,83 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Fork-only: upstream's deploy/docker/Dockerfile plus OpenVINO and Intel's GPU runtime, so
+# DIY_INFERENCE_ACCEL=openvino runs the detector on an Intel iGPU (pass /dev/dri/renderD128).
+# Also carries the face models and the default plate models, so /faces and /lpr work without
+# mounting or downloading anything. A separate file, so upstream's Dockerfile rebases cleanly.
+#
+#   docker build -f deploy/docker/Dockerfile.openvino -t diy-inference .
+#
+# Keep the steps in step with deploy/docker/Dockerfile.
+FROM python:3.11-slim-bookworm
+
+RUN apt-get update \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+       ca-certificates curl ffmpeg git libgl1 libglib2.0-0 libgomp1 \
+    && rm -rf /var/lib/apt/lists/*
+
+# Same Intel runtime as diy-key's ACCEL=openvino image: Debian 12's intel-opencl-icd predates
+# Arrow Lake, and Intel's releases after 25.13 need glibc 2.38. OpenVINO's GPU plugin uses
+# OpenCL only, so no Level Zero.
+ARG NEO=https://github.com/intel/compute-runtime/releases/download/25.13.33276.16
+ARG IGC=https://github.com/intel/intel-graphics-compiler/releases/download/v2.10.8
+RUN d=$(mktemp -d) && cd "$d" \
+    && curl -fsSLO "$NEO/intel-opencl-icd_25.13.33276.16_amd64.deb" \
+    && curl -fsSLO "$NEO/libigdgmm12_22.7.0_amd64.deb" \
+    && curl -fsSLO "$IGC/intel-igc-core-2_2.10.8+18926_amd64.deb" \
+    && curl -fsSLO "$IGC/intel-igc-opencl-2_2.10.8+18926_amd64.deb" \
+    && printf '%s  %s\n' \
+       db5245e061a2eb043af655f298b045a4ead5973b8e5d8f385a1d2887deb309b0 intel-opencl-icd_25.13.33276.16_amd64.deb \
+       1c20bcbfbc3cc293e3a2ef7f8876ae771e0b9458f95a13bc80d2d69cf0bbef23 libigdgmm12_22.7.0_amd64.deb \
+       85bb185f5c9f0700321c6ce9362a4aa85b6cdf02f74a7b8685424d0be024fb0e intel-igc-core-2_2.10.8+18926_amd64.deb \
+       21e5ee9f0b5798335d82a88f98e80bccd9539380782e60893d6d050eb801d322 intel-igc-opencl-2_2.10.8+18926_amd64.deb \
+       | sha256sum -c - \
+    && apt-get update \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ./*.deb \
+    && rm -rf /var/lib/apt/lists/* "$d"
+
+WORKDIR /opt/diy-inference
+COPY pyproject.toml README.md ./
+COPY diy_inference/ diy_inference/
+COPY tools/ tools/
+# The OpenVINO release diy-key's image is validated with.
+ARG OPENVINO=2026.4.1
+RUN pip install --no-cache-dir . "openvino==${OPENVINO}"
+# The CPU build of torch first (tools/model_export/README.md): PyPI's default is the CUDA build,
+# which adds about 5 GB the converter never uses. Versions from the requirements file.
+RUN python -m venv /export-venv \
+    && /export-venv/bin/pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu \
+       $(grep -E '^(torch|torchvision)==' tools/model_export/requirements.txt) \
+    && /export-venv/bin/pip install --no-cache-dir -r tools/model_export/requirements.txt
+
+# Face models: OpenCV zoo (MIT / Apache-2.0), the pair the clients' local stages use.
+ARG OPENCV_ZOO_REF=48b10fa505aeb51fbd127fc60a5c660040e823b7
+RUN mkdir -p models/face \
+    && z="https://github.com/opencv/opencv_zoo/raw/${OPENCV_ZOO_REF}/models" \
+    && curl -fsSL -o models/face/face_detection_yunet_2023mar.onnx \
+       "$z/face_detection_yunet/face_detection_yunet_2023mar.onnx" \
+    && curl -fsSL -o models/face/face_recognition_sface_2021dec.onnx \
+       "$z/face_recognition_sface/face_recognition_sface_2021dec.onnx" \
+    && printf '%s  %s\n' \
+       8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4 models/face/face_detection_yunet_2023mar.onnx \
+       0ba9fbfa01b5270c96627c4ef784da859931e02f04419c829e83484087c34e79 models/face/face_recognition_sface_2021dec.onnx \
+       | sha256sum -c -
+
+# fast-alpr's default plate models, fetched now into a fixed cache, so the first plate request
+# does not download them. XDG_CACHE_HOME rather than HOME, so a different HOME still finds them.
+ENV XDG_CACHE_HOME=/opt/diy-inference/cache
+RUN python -c "from fast_alpr import ALPR; ALPR(detector_providers=['CPUExecutionProvider'], ocr_providers=['CPUExecutionProvider'])" \
+    && chmod -R a+rX /opt/diy-inference/cache
+# No network: loading must find the files fetched above.
+RUN --network=none python -c "from fast_alpr import ALPR; ALPR(detector_providers=['CPUExecutionProvider'], ocr_providers=['CPUExecutionProvider']); print('plate models ok')"
+
+ENV DIY_INFERENCE_MODEL=/state/models/yolov9-s-320.onnx \
+    DIY_INFERENCE_CONVERT_JOBS=/state/convert-jobs \
+    DIY_INFERENCE_MODEL_LIBRARY=/state/models \
+    DIY_INFERENCE_CONVERT_PYTHON=/export-venv/bin/python \
+    DIY_INFERENCE_FACE_MODELS=/opt/diy-inference/models/face \
+    DIY_INFERENCE_ACCEL=openvino \
+    OPENVINO_TELEMETRY_OPTOUT=1 \
+    PYTHONUNBUFFERED=1
+
+VOLUME ["/state"]
+EXPOSE 8090
+CMD ["python", "-m", "diy_inference"]
