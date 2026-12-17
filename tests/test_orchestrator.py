@@ -195,10 +195,44 @@ class PayloadTest(unittest.TestCase):
         with mock.patch.dict(os.environ, env, clear=True):
             cfg = orchestrator.config()
         self.assertEqual(cfg["command_wait"], 10)
-        with mock.patch.dict(os.environ, {**env, "DIYINFERENCE_ORCHESTRATOR_COMMAND_WAIT": "30"},
+        control_env = {**env, "DIYINFERENCE_ORCHESTRATOR_CONTROL_KEY": "diyo_control",
+                       "DIYINFERENCE_ORCHESTRATOR_COMMAND_WAIT": "30"}
+        with mock.patch.dict(os.environ, control_env, clear=True):
+            bad = orchestrator.config()
+        self.assertEqual(bad["command_wait"], 25)
+        self.assertIn("must be from 1 to 25", bad["command_wait_error"])
+        report_env = {**env, "DIYINFERENCE_ORCHESTRATOR_COMMAND_WAIT": "bogus"}
+        with mock.patch.dict(os.environ, report_env, clear=True):
+            report_only = orchestrator.config()
+        self.assertNotIn("command_wait_error", report_only)
+
+    def test_url_and_interval_validation(self):
+        base = {
+            "DIYINFERENCE_ORCHESTRATOR_ENDPOINT": "https://orch.example/api/v1/report",
+            "DIYINFERENCE_ORCHESTRATOR_KEY": "diyo_report",
+        }
+        for endpoint in ("https://user:pass@orch.example/api/v1/report",
+                         "https://orch.example/api/v1/report?x=1",
+                         "https://orch.example/api/v1/report#frag",
+                         "http://8.8.8.8/api/v1/report",
+                         "http://134744072/api/v1/report",
+                         "http://0x08080808/api/v1/report"):
+            with mock.patch.dict(os.environ, {**base, "DIYINFERENCE_ORCHESTRATOR_ENDPOINT": endpoint},
+                                 clear=True):
+                with self.assertRaises(ValueError):
+                    orchestrator.config()
+        with mock.patch.dict(os.environ, {**base, "DIYINFERENCE_ORCHESTRATOR_INTERVAL": "999999999"},
                              clear=True):
             with self.assertRaises(ValueError):
                 orchestrator.config()
+        cfg = {"endpoint": "https://orch.example/api/v1/report", "allow_http": False}
+        for explicit in ("https://orch.example/api/v1/commands?x=1",
+                         "https://orch.example/api/v1/commands#frag",
+                         "https://user:pass@orch.example/api/v1/commands"):
+            with mock.patch.dict(os.environ, {"DIYINFERENCE_ORCHESTRATOR_COMMANDS_ENDPOINT": explicit},
+                                 clear=True):
+                with self.assertRaises(ValueError):
+                    orchestrator.commands_url(cfg)
 
     def test_control_loop_uses_long_poll_without_sleeping_on_204(self):
         with tempfile.TemporaryDirectory() as d:

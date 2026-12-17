@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Report diy-inference to a diy-orchestrator and execute its control actions."""
+import email.utils
 import json
 import logging
 import os
@@ -26,6 +27,42 @@ POLL_S = 5.0
 TIMEOUT = 10.0
 DEFAULT_COMMAND_WAIT = 25
 MAX_COMMAND_WAIT = 25
+MAX_INTERVAL = 86400
+_HOME_SUFFIXES = (".local", ".lan", ".home.arpa", ".internal")
+MAX_RETRY_AFTER = 900
+
+
+def _home_host(host):
+    host = (host or "").strip().lower()
+    if not host:
+        return False
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        try:
+            ip = ipaddress.IPv4Address(socket.inet_aton(host))
+        except (OSError, ValueError):
+            ip = None
+    if ip is not None:
+        if ip.is_private or ip.is_loopback:
+            return True
+        raw = ip.packed
+        return ip.version == 4 and raw[0] == 100 and 64 <= raw[1] <= 127
+    return "." not in host or host.endswith(_HOME_SUFFIXES)
+
+
+def _validate_url(raw, allow_http, label):
+    text = str(raw or "").strip()
+    parts = parse.urlsplit(text)
+    if parts.scheme.lower() not in ("http", "https") or not parts.hostname:
+        raise ValueError(f"{label} must use http or https")
+    if "@" in parts.netloc:
+        raise ValueError(f"{label} must not carry a user name or password")
+    if parts.query or parts.fragment:
+        raise ValueError(f"{label} must not carry a query or fragment")
+    if parts.scheme.lower() == "http" and not allow_http and not _home_host(parts.hostname):
+        raise ValueError(f"use https for {label}, or set ALLOW_HTTP=1")
+    return text
 
 
 def _warned():
@@ -72,51 +109,44 @@ def config():
     if not endpoint.endswith("/api/v1/report"):
         raise ValueError("DIYINFERENCE_ORCHESTRATOR_ENDPOINT must end in /api/v1/report")
     allow_http = (_env("ALLOW_HTTP") or "") in ("1", "true", "yes", "on")
-    parts = parse.urlsplit(endpoint)
-    if parts.scheme not in ("http", "https"):
-        raise ValueError("DIYINFERENCE_ORCHESTRATOR_ENDPOINT must use http or https")
-    if parts.scheme != "https" and not allow_http:
-        host = parts.hostname or ""
-        private = False
-        try:
-            addr = ipaddress.ip_address(host)
-            private = addr.is_loopback or addr.is_private
-        except ValueError:
-            private = host in ("localhost",)
-        if not private:
-            raise ValueError("use https for a remote orchestrator, or set ALLOW_HTTP=1")
+    endpoint = _validate_url(endpoint, allow_http, "DIYINFERENCE_ORCHESTRATOR_ENDPOINT")
     interval = 30
     raw = (_env("INTERVAL") or "").strip()
     if raw:
-        interval = int(raw)
+        try:
+            interval = int(raw)
+        except ValueError as e:
+            raise ValueError("DIYINFERENCE_ORCHESTRATOR_INTERVAL must be an integer") from e
         if interval <= 0:
             raise ValueError("DIYINFERENCE_ORCHESTRATOR_INTERVAL must be positive")
-    return {
+        if interval > MAX_INTERVAL:
+            raise ValueError(
+                f"DIYINFERENCE_ORCHESTRATOR_INTERVAL must be at most {MAX_INTERVAL} seconds")
+    wait_error = ""
+    wait = DEFAULT_COMMAND_WAIT
+    try:
+        wait = _command_wait_seconds()
+    except ValueError as e:
+        if control:
+            wait_error = str(e)
+    cfg = {
         "endpoint": endpoint,
         "key": key,
         "control_key": control,
         "interval": interval,
         "ca": (_env("CA") or "").strip(),
         "allow_http": allow_http,
-        "command_wait": _command_wait_seconds(),
+        "command_wait": wait,
     }
+    if wait_error:
+        cfg["command_wait_error"] = wait_error
+    return cfg
 
 
 def commands_url(cfg):
     explicit = (_env("COMMANDS_ENDPOINT") or "").strip()
     url = explicit or (cfg["endpoint"][: -len("/report")] + "/commands")
-    parts = parse.urlsplit(url)
-    if parts.scheme not in ("http", "https"):
-        raise ValueError("orchestrator commands URL must use http or https")
-    if parts.scheme == "http" and not cfg.get("allow_http"):
-        host = parts.hostname or ""
-        try:
-            private = ipaddress.ip_address(host).is_loopback or ipaddress.ip_address(host).is_private
-        except ValueError:
-            private = host == "localhost"
-        if not private:
-            raise ValueError("use https for the orchestrator commands URL")
-    return url
+    return _validate_url(url, bool(cfg.get("allow_http")), "orchestrator commands URL")
 
 
 class _NoRedirect(request.HTTPRedirectHandler):
@@ -134,6 +164,32 @@ def _request(req, cfg, timeout=None):
         return resp.status, resp.read(1 << 20)
 
 
+class _HTTPError(RuntimeError):
+    def __init__(self, status, text, retry_after=None):
+        super().__init__(f"HTTP {status}: {text}")
+        self.status = status
+        self.retry_after = retry_after
+
+
+def _retry_after(value):
+    if not value:
+        return None
+    text = str(value).strip()
+    try:
+        seconds = int(text)
+    except ValueError:
+        try:
+            when = email.utils.parsedate_to_datetime(text)
+        except (TypeError, ValueError, IndexError):
+            return None
+        if when is None:
+            return None
+        if when.tzinfo is None:
+            when = when.replace(tzinfo=timezone.utc)
+        seconds = (when - datetime.now(timezone.utc)).total_seconds()
+    return max(1, min(int(seconds), MAX_RETRY_AFTER))
+
+
 def _json_request(url, cfg, method="GET", body=None, key=None, timeout=None):
     data = None if body is None else json.dumps(body, separators=(",", ":")).encode()
     headers = {"Accept": "application/json"}
@@ -146,7 +202,8 @@ def _json_request(url, cfg, method="GET", body=None, key=None, timeout=None):
         return _request(req, cfg, timeout=timeout)
     except error.HTTPError as e:
         text = e.read().decode("utf-8", "replace")[:300]
-        raise RuntimeError(f"HTTP {e.code}: {text}") from e
+        retry = _retry_after(e.headers.get("Retry-After") if e.headers else None)
+        raise _HTTPError(e.code, text, retry) from e
 
 
 def _advertise_url(server):
@@ -488,12 +545,33 @@ class Agent:
         except ValueError as e:
             log.warning("control disabled: %s", e)
             return
+        if self.cfg.get("command_wait_error"):
+            log.warning("control disabled: %s", self.cfg["command_wait_error"])
+            return
         poll_url = url + ("&" if "?" in url else "?") + f"wait={wait_seconds}s"
         poll_timeout = max(TIMEOUT, wait_seconds + 5)
         backoff = POLL_S
         while not self.stop.is_set():
             try:
                 status, body = _json_request(poll_url, self.cfg, key=key, timeout=poll_timeout)
+            except _HTTPError as e:
+                if e.status in (401, 403):
+                    log.warning("control: unauthorized; check the control key")
+                    self.stop.wait(300)
+                    continue
+                if e.status == 422:
+                    log.warning("control: integration is not installed; retrying in 60s")
+                    self.stop.wait(60)
+                    continue
+                if e.status in (429, 503):
+                    wait = e.retry_after or (POLL_S if e.status == 429 else 60.0)
+                    log.warning("control: HTTP %d; retrying in %ss", e.status, wait)
+                    self.stop.wait(wait)
+                    continue
+                log.warning("control poll failed: %s", e)
+                self.stop.wait(max(1.0, backoff * random.uniform(0.8, 1.2)))
+                backoff = min(backoff * 2, 60.0)
+                continue
             except Exception as e:  # noqa: BLE001
                 log.warning("control poll failed: %s", e)
                 self.stop.wait(max(1.0, backoff * random.uniform(0.8, 1.2)))
@@ -539,51 +617,66 @@ class Agent:
         error_text = ""
         delay_exit = False
         run_reboot = False
-        if action == "inference.restart":
-            result = {"restarting": True}
-            delay_exit = True
-        elif action == "inference.reboot":
-            if str(params.get("confirm") or "") != "reboot":
-                error_text = "reboot needs confirm=reboot"
-            elif not webui.reboot_supported():
-                error_text = "reboot is only supported on Linux with systemd"
-            else:
-                result = {"rebooting": True}
-                run_reboot = True
-        elif action == "settings.get":
-            result = {"settings": _settings_snapshot(self.server)}
-        elif action == "settings.restart":
-            result = {"restart_requested": True}
-            delay_exit = True
-        elif action == "settings.set":
-            result, error_text, delay_exit = _settings_set(self.server, params)
-            result = result or {}
-        else:
-            error_text = f"unsupported_action: {action}"
-
-        status = "failed" if error_text else "succeeded"
-        self.seen[cid] = {"status": status, "result": result, "error": error_text}
         try:
-            self._save_seen()
-        except OSError as e:
-            self.seen.pop(cid, None)
-            self._post_result(url, key, cid, "failed", {}, f"state_not_writable: {e}")
-            return
+            if action == "inference.restart":
+                result = {"restarting": True}
+                delay_exit = True
+            elif action == "inference.reboot":
+                if str(params.get("confirm") or "") != "reboot":
+                    error_text = "reboot needs confirm=reboot"
+                elif not webui.reboot_supported():
+                    error_text = "reboot is only supported on Linux with systemd"
+                else:
+                    result = {"rebooting": True}
+                    run_reboot = True
+            elif action == "settings.get":
+                result = {"settings": _settings_snapshot(self.server)}
+            elif action == "settings.restart":
+                result = {"restart_requested": True}
+                delay_exit = True
+            elif action == "settings.set":
+                result, error_text, delay_exit = _settings_set(self.server, params)
+                result = result or {}
+            else:
+                error_text = f"unsupported_action: {action}"
 
-        if run_reboot:
+            status = "failed" if error_text else "succeeded"
+            self.seen[cid] = {"status": status, "result": result, "error": error_text}
             try:
-                subprocess.run(["systemctl", "--no-block", "reboot"], check=True, timeout=10)
-            except (OSError, subprocess.SubprocessError) as e:
-                status = "failed"
-                error_text = f"reboot failed: {e}"
-                result = {}
-                self.seen[cid] = {"status": status, "result": result, "error": error_text}
-                try:
-                    self._save_seen()
-                except OSError:
-                    pass
-                self._post_result(url, key, cid, status, result, error_text)
+                self._save_seen()
+            except OSError as e:
+                self.seen.pop(cid, None)
+                self._post_result(url, key, cid, "failed", {}, f"state_not_writable: {e}")
                 return
+
+            if run_reboot:
+                try:
+                    subprocess.run(["systemctl", "--no-block", "reboot"], check=True, timeout=10)
+                except (OSError, subprocess.SubprocessError) as e:
+                    status = "failed"
+                    error_text = f"reboot failed: {e}"
+                    result = {}
+                    self.seen[cid] = {"status": status, "result": result, "error": error_text}
+                    try:
+                        self._save_seen()
+                    except OSError:
+                        pass
+                    self._post_result(url, key, cid, status, result, error_text)
+                    return
+        except Exception as e:  # noqa: BLE001 - answer the command instead of retrying forever
+            log.warning("control command %s failed: %s", cid, e)
+            status = "failed"
+            error_text = f"internal error: {e}"
+            result = {}
+            self.seen[cid] = {"status": status, "result": result, "error": error_text}
+            try:
+                self._save_seen()
+            except OSError as save_err:
+                self.seen.pop(cid, None)
+                self._post_result(url, key, cid, "failed", {}, f"state_not_writable: {save_err}")
+                return
+            self._post_result(url, key, cid, status, result, error_text)
+            return
 
         self._post_result(url, key, cid, status, result, error_text)
         if error_text:
